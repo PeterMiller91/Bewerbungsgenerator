@@ -8,13 +8,15 @@
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/index.js",
-    "test": "node --disable-warning=ExperimentalWarning --test server/test.js server/api.test.js"
+    "2fa-aus": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/2fa-aus.js",
+    "test": "node --disable-warning=ExperimentalWarning --test server/test.js server/api.test.js server/twofa.test.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
     "docx": "^8.5.0",
     "jspdf": "^4.2.1",
     "mammoth": "^1.13.1",
-    "pdfjs-dist": "^3.11.174"
+    "pdfjs-dist": "^3.11.174",
+    "qrcode-generator": "^2.0.4"
   }
 }

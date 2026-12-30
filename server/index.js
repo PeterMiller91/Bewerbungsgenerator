@@ -5,11 +5,12 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 import { openDb } from './db.js';
 import { token, sha, hashPassword, checkPassword, passwordProblem, limiter } from './security.js';
+import { newSecret, matchStep, backupCodes, cleanCode, qr } from './twofa.js';
 import { makeAi } from './ai.js';
 import { makeApi } from './api.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url)), WEB = join(ROOT, 'server/web'), DAY = 864e5;
-const IDLE = 7 * DAY, MAXAGE = 30 * DAY, LINK = DAY, MB = 1024 * 1024, MAXLIMIT = 100000;
+const IDLE = 7 * DAY, MAXAGE = 30 * DAY, LINK = DAY, TICKET = 10 * 6e4, MB = 1024 * 1024, MAXLIMIT = 100000;
 const bad = (status, m) => Object.assign(Error(m), { status, shown: true });
 
 /* Nur diese Dateien werden ausgeliefert. */
@@ -50,7 +51,7 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
   }
   if (setup()) log(`\nErste Einrichtung: Öffne ${origin}/login?neu und registriere dich mit diesem Einrichtungscode: ${setup()}\nEr steht auch in ${codeFile}\n`);
 
-  function tidy() { db.run('DELETE FROM sessions WHERE seen < ? OR created < ?', now() - IDLE, now() - MAXAGE); db.run('DELETE FROM links WHERE expires < ?', now()); db.run('DELETE FROM log WHERE at < ?', now() - 90 * DAY); db.run('DELETE FROM usage WHERE day < ?', new Date(now() - 90 * DAY).toISOString().slice(0, 10)); }
+  function tidy() { db.run('DELETE FROM sessions WHERE seen < ? OR created < ?', now() - IDLE, now() - MAXAGE); db.run('DELETE FROM links WHERE expires < ?', now()); db.run('DELETE FROM logins WHERE expires < ?', now()); db.run('DELETE FROM log WHERE at < ?', now() - 90 * DAY); db.run('DELETE FROM usage WHERE day < ?', new Date(now() - 90 * DAY).toISOString().slice(0, 10)); }
   tidy(); const timer = setInterval(tidy, 36e5); timer.unref();
 
   /* ---------- Sitzung ---------- */
@@ -58,7 +59,7 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
   const sid = req => (req.headers.cookie || '').split(/;\s*/).find(c => c.startsWith(COOKIE + '='))?.slice(COOKIE.length + 1);
   function who(req) {
     const s = sid(req); if (!s) return null; const h = sha(s);
-    const u = db.get(`SELECT u.id, u.email, u.name, u.role, u.ai_limit, s.seen FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = ? AND u.status = 'active' AND s.seen > ? AND s.created > ?`, h, now() - IDLE, now() - MAXAGE);
+    const u = db.get(`SELECT u.id, u.email, u.name, u.role, u.ai_limit, u.totp_on, s.seen FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = ? AND u.status = 'active' AND s.seen > ? AND s.created > ?`, h, now() - IDLE, now() - MAXAGE);
     if (u && now() - u.seen > 6e4) db.run('UPDATE sessions SET seen = ? WHERE hash = ?', now(), h);
     return u ? { ...u, session: h } : null;
   }
@@ -67,6 +68,25 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
     db.run('INSERT INTO sessions (hash, user_id, created, seen) VALUES (?, ?, ?, ?)', sha(s), id, now(), now()); db.run('UPDATE users SET last_login = ? WHERE id = ?', now(), id);
     res.setHeader('Set-Cookie', cookie(s, MAXAGE / 1000));
   }
+
+  /* ---------- Zweiter Faktor ---------- */
+  // Pflicht: 0 niemand, 1 Admins, 2 alle. Wer ihn dann nicht hat, kommt nur bis zur Einrichtung.
+  const must = u => !u.totp_on && (n => n === 2 || n === 1 && u.role === 'admin')(setting('twofa', 0));
+  // Passwort war richtig: ohne zweiten Faktor anmelden, sonst ein kurzlebiger Schein für die Code-Abfrage.
+  function enter(req, res, id) {
+    const u = db.get('SELECT role, totp_on FROM users WHERE id = ?', id); if (!u.totp_on) { signIn(req, res, id); return { ok: true, setup: must(u) }; }
+    const t = token(); db.run('INSERT INTO logins (hash, user_id, expires) VALUES (?, ?, ?)', sha(t), id, now() + TICKET); return { ticket: t };
+  }
+  // Prüft einen Code aus der App oder einen Ersatzcode. Jeder gilt nur einmal.
+  function secondFactor(id, input) {
+    rate.hit('2fa:' + id, 6, 15); rate.hit('2fa-tag:' + id, 40, 1440);
+    const u = db.get('SELECT email, totp FROM users WHERE id = ?', id), code = cleanCode(input); let ok = false;
+    if (/^\d{6}$/.test(code)) { const s = u?.totp ? matchStep(u.totp, code, now()) : null; ok = s !== null && db.run('UPDATE users SET totp_last = ? WHERE id = ? AND totp = ? AND totp_last < ?', s, id, u.totp, s).changes > 0; }
+    else if (code.length === 12 && db.run('DELETE FROM backup WHERE user_id = ? AND hash = ?', id, sha(code)).changes) { ok = true; note(u.email, 'Ersatzcode benutzt'); }
+    if (!ok) throw bad(403, 'Der Code stimmt nicht oder wurde schon benutzt. Warte auf den nächsten und prüfe, ob die Uhr deines Handys richtig geht.');
+    rate.clear('2fa:' + id); rate.clear('2fa-tag:' + id);
+  }
+  function newBackup(id) { const l = backupCodes(); db.run('DELETE FROM backup WHERE user_id = ?', id); for (const c of l) db.run('INSERT INTO backup (user_id, hash) VALUES (?, ?)', id, sha(cleanCode(c))); return l; }
   const ip = req => (trustProxy && (req.headers['x-forwarded-for'] || '').split(',').pop().trim()) || req.socket.remoteAddress;
 
   /* ---------- Eingaben ---------- */
@@ -81,7 +101,7 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
   const nameOf = v => { v = typeof v === 'string' ? v.replace(/[\p{C}]/gu, '').trim() : ''; if (!v || v.length > 100) throw bad(400, 'Gib einen Namen ein.'); return v; };
   const goodPw = (pw, email) => { const p = passwordProblem(pw, email); if (p) throw bad(400, p); return pw; };
   const addUser = (email, name, hash, role, status) => { const id = randomUUID(); db.run('INSERT INTO users (id, email, name, hash, role, status, ai_limit, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', id, email, name, hash, role, status, role === 'admin' ? -1 : userLimit(), now()); return id; };
-  const kick = (id, keep = '') => db.run('DELETE FROM sessions WHERE user_id = ? AND hash <> ?', id, keep);
+  const kick = (id, keep = '') => { db.run('DELETE FROM logins WHERE user_id = ?', id); return db.run('DELETE FROM sessions WHERE user_id = ? AND hash <> ?', id, keep); };
   function newLink(id) { const t = token(); db.run('INSERT OR REPLACE INTO links (hash, user_id, expires) VALUES (?, ?, ?)', sha(t), id, now() + LINK); return `${origin}/login#code=${t}`; }
   async function confirm(me, pw) { rate.hit('pw:' + me.id, 8, 15); if (!await checkPassword(String(pw ?? '').slice(0, 200), db.get('SELECT hash FROM users WHERE id = ?', me.id)?.hash)) throw bad(403, 'Das aktuelle Passwort stimmt nicht.'); rate.clear('pw:' + me.id); }
 
@@ -137,20 +157,25 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
       const s = db.get('SELECT status, hash FROM users WHERE id = ?', u.id); if (s?.hash !== u.hash) throw bad(401, 'E-Mail oder Passwort stimmt nicht.');
       if (s.status === 'pending') throw bad(403, 'Dein Konto wartet noch auf die Freischaltung.');
       if (s.status === 'blocked') throw bad(403, 'Dieses Konto ist gesperrt.');
-      rate.clear(`in:${a}:${email}`); signIn(req, res, u.id); return { ok: true };
+      rate.clear(`in:${a}:${email}`); return enter(req, res, u.id);
+    },
+    async 'POST /api/login-code'(req, res) {
+      rate.hit('code:' + ip(req), 40, 15); const b = await body(req, 4096), h = sha(String(b.ticket ?? '')), l = db.get("SELECT l.user_id AS id FROM logins l JOIN users u ON u.id = l.user_id WHERE l.hash = ? AND l.expires > ? AND u.status = 'active'", h, now());
+      if (!l) throw Object.assign(bad(410, 'Das hat zu lange gedauert. Melde dich noch einmal an.'), { code: 'again' });
+      secondFactor(l.id, b.code); db.run('DELETE FROM logins WHERE hash = ?', h); signIn(req, res, l.id); return { ok: true };
     },
     async 'POST /api/password-link'(req, res) {
       rate.hit('link:' + ip(req), 15, 15); const b = await body(req, 4096), h = sha(String(b.code ?? '')), find = () => db.get(`SELECT u.id, u.email, u.status FROM links l JOIN users u ON u.id = l.user_id WHERE l.hash = ? AND l.expires > ?`, h, now());
       const gone = bad(410, 'Dieser Link ist abgelaufen oder schon benutzt. Lass dir einen neuen geben.'), u = find(); if (!u) throw gone; if (u.status !== 'active') throw bad(403, 'Dieses Konto ist nicht freigeschaltet.');
       goodPw(b.password, u.email); const hash = await hashPassword(b.password);
       db.tx(() => { if (find()?.status !== 'active' || !db.run('DELETE FROM links WHERE hash = ?', h).changes) throw gone; db.run('UPDATE users SET hash = ? WHERE id = ?', hash, u.id); kick(u.id); });
-      note(u.email, 'Passwort über Link gesetzt'); signIn(req, res, u.id); return { ok: true };
+      note(u.email, 'Passwort über Link gesetzt'); return enter(req, res, u.id);
     }
   };
 
   /* ---------- Angemeldet ---------- */
   const user = {
-    'GET /api/me': (req, res, me) => ({ id: me.id, email: me.email, name: me.name, admin: me.role === 'admin', used: used(me.id), limit: shown(me.ai_limit), left: free(me) }),
+    'GET /api/me': (req, res, me) => ({ id: me.id, email: me.email, name: me.name, admin: me.role === 'admin', used: used(me.id), limit: shown(me.ai_limit), left: free(me), twofa: !!me.totp_on, required: must({ ...me, totp_on: 0 }), codes: db.get('SELECT count(*) n FROM backup WHERE user_id = ?', me.id).n }),
     'POST /api/logout'(req, res, me) { db.run('DELETE FROM sessions WHERE hash = ?', me.session); res.setHeader('Set-Cookie', cookie('', 0)); res.setHeader('Clear-Site-Data', '"cache", "storage"'); return { ok: true }; },
     'POST /api/logout-others'(req, res, me) { return { ended: Number(kick(me.id, me.session).changes) }; },
     async 'POST /api/password'(req, res, me) { const b = await body(req, 4096); await confirm(me, b.old); goodPw(b.password, me.email); const h = await hashPassword(b.password); db.run('UPDATE users SET hash = ? WHERE id = ?', h, me.id); db.run('DELETE FROM links WHERE user_id = ?', me.id); kick(me.id); signIn(req, res, me.id); note(me.email, 'Passwort geändert'); return { ok: true }; },
@@ -170,6 +195,23 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
       if (typeof b.prompt !== 'string' || !b.prompt || b.prompt.length > 120000) throw bad(400, 'Der Text ist zu lang. Kürze ihn und versuch es erneut.');
       if (!Array.isArray(images) || images.length > 5 || images.some(i => !['image/jpeg', 'image/png', 'image/webp'].includes(i?.type) || typeof i.data !== 'string' || !/^[A-Za-z0-9+/]+=*$/.test(i.data))) throw bad(400, 'Das Bild konnte nicht gelesen werden. Nimm eine andere Datei.');
       return aiFor(req, res, me, 1, async (ai, signal) => ({ data: await ai({ prompt: b.prompt, images, web: b.web === true }, signal) }));
+    },
+    async 'POST /api/2fa/start'(req, res, me) {
+      const b = await body(req, 4096); await confirm(me, b.old); const secret = newSecret();
+      if (!db.run('UPDATE users SET totp = ?, totp_last = 0 WHERE id = ? AND totp_on = 0', secret, me.id).changes) throw bad(409, 'Die 2FA ist schon eingeschaltet.');
+      return { secret, qr: qr(secret, me.email) };
+    },
+    async 'POST /api/2fa/on'(req, res, me) {
+      const b = await body(req, 4096); if (me.totp_on) throw bad(409, 'Die 2FA ist schon eingeschaltet.'); if (cleanCode(b.code).length !== 6) throw bad(400, 'Der Code hat sechs Ziffern.'); secondFactor(me.id, b.code);
+      const codes = db.tx(() => { db.run('UPDATE users SET totp_on = 1 WHERE id = ?', me.id); kick(me.id, me.session); return newBackup(me.id); }); note(me.email, '2FA eingeschaltet'); return { codes };
+    },
+    async 'POST /api/2fa/off'(req, res, me) {
+      const b = await body(req, 4096); if (!me.totp_on) throw bad(409, 'Die 2FA ist nicht eingeschaltet.'); if (must({ ...me, totp_on: 0 })) throw bad(409, 'Die Verwaltung schreibt 2FA vor. Du kannst sie nicht ausschalten.');
+      await confirm(me, b.old); secondFactor(me.id, b.code); db.off2fa(me.id); note(me.email, '2FA ausgeschaltet'); return { ok: true };
+    },
+    async 'POST /api/2fa/codes'(req, res, me) {
+      const b = await body(req, 4096); if (!me.totp_on) throw bad(409, 'Die 2FA ist nicht eingeschaltet.'); await confirm(me, b.old); secondFactor(me.id, b.code);
+      const codes = db.tx(() => newBackup(me.id)); note(me.email, 'Neue Ersatzcodes erstellt'); return { codes };
     },
     'GET /api/keys': (req, res, me) => ({ keys: db.all('SELECT id, name, start, created, used FROM keys WHERE user_id = ? ORDER BY created DESC', me.id) }),
     async 'POST /api/keys'(req, res, me) {
@@ -194,13 +236,18 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
   /* ---------- Verwaltung ---------- */
   const target = (me, id) => { if (id === me.id) throw bad(409, 'Dein eigenes Konto änderst du über „Konto“.'); const u = db.get('SELECT id, email, role, status FROM users WHERE id = ?', id); if (!u) throw bad(404, 'Dieses Konto gibt es nicht mehr.'); return u; };
   const admin = {
-    'GET /api/admin/users': (req, res, me) => ({ me: me.id, limits: { user: shown(userLimit()), app: shown(appLimit()) }, users: db.all(`SELECT u.id, u.email, u.name, u.role, u.status, u.ai_limit AS "limit", u.created, u.last_login AS login, u.hash <> '' AS ready, (SELECT count(*) FROM docs d WHERE d.user_id = u.id AND d.id NOT IN ('profile', 'settings', 'batch') AND d.id NOT LIKE 'profile-%') AS apps, coalesce((SELECT calls FROM usage g WHERE g.user_id = u.id AND g.day = ?), 0) AS used FROM users u ORDER BY u.status = 'pending' DESC, u.name COLLATE NOCASE`, today()).map(u => ({ ...u, limit: shown(u.limit) })) }),
+    'GET /api/admin/users': (req, res, me) => ({ me: me.id, limits: { user: shown(userLimit()), app: shown(appLimit()) }, require: setting('twofa', 0), users: db.all(`SELECT u.id, u.email, u.name, u.role, u.status, u.ai_limit AS "limit", u.created, u.last_login AS login, u.hash <> '' AS ready, u.totp_on AS twofa, (SELECT count(*) FROM docs d WHERE d.user_id = u.id AND d.id NOT IN ('profile', 'settings', 'batch') AND d.id NOT LIKE 'profile-%') AS apps, coalesce((SELECT calls FROM usage g WHERE g.user_id = u.id AND g.day = ?), 0) AS used FROM users u ORDER BY u.status = 'pending' DESC, u.name COLLATE NOCASE`, today()).map(u => ({ ...u, limit: shown(u.limit) })) }),
     'GET /api/admin/log': () => ({ log: db.all('SELECT at, who, what FROM log ORDER BY id DESC LIMIT 60') }),
     async 'PATCH /api/admin/limits'(req, res, me) {
       const b = await body(req, 4096), put = (key, v, name) => { db.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', key, v); note(me.email, `${name}: ${inWords(v)}`); };
       const user = 'user' in b ? limitOf(b.user) : null, app = 'app' in b ? limitOf(b.app) : null;
       db.tx(() => { if (user !== null) put('user_limit', user, 'Tageslimit für neue Konten'); if (app !== null) put('app_limit', app, 'Tageslimit der App'); }); return { ok: true };
     },
+    async 'PATCH /api/admin/twofa'(req, res, me) {
+      const b = await body(req, 4096); if (![0, 1, 2].includes(b.require)) throw bad(400, 'Ungültiger Wert.'); if (b.require && !me.totp_on) throw bad(409, 'Schalte 2FA zuerst für dein eigenes Konto ein.');
+      db.run("INSERT INTO settings (key, value) VALUES ('twofa', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", b.require); note(me.email, '2FA-Pflicht: ' + ['niemand', 'Admins', 'alle'][b.require]); return { ok: true };
+    },
+    async 'POST /api/admin/users/:id/2fa-reset'(req, res, me, id) { const u = target(me, id); db.reset2fa(id); note(me.email, `2FA zurückgesetzt: ${u.email}`); return { ok: true }; },
     async 'POST /api/admin/users'(req, res, me) { const b = await body(req, 4096), email = mail(b.email), name = nameOf(b.name); if (db.get('SELECT 1 FROM users WHERE email = ?', email)) throw bad(409, 'Für diese Adresse gibt es schon ein Konto.'); const id = addUser(email, name, '', 'user', 'active'); note(me.email, `Konto angelegt: ${email}`); return { id, link: newLink(id) }; },
     async 'PATCH /api/admin/users/:id'(req, res, me, id) {
       const b = await body(req, 4096), own = id === me.id && Object.keys(b).join() === 'limit', u = own ? me : target(me, id); // beim eigenen Konto nur das Limit
@@ -230,9 +277,9 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
       const f = files.get(path);
       if (f) { res.setHeader('Cache-Control', 'no-cache'); res.setHeader('ETag', f.etag); if (req.headers['if-none-match'] === f.etag) { res.writeHead(304); return res.end(); } return send(res, 200, f.type, f.body); }
       const me = who(req);
-      if (path === '/') return me ? send(res, 200, TYPES['.html'], html.app) : go(res, '/login');
+      if (path === '/') return me ? must(me) ? go(res, '/login?2fa') : send(res, 200, TYPES['.html'], html.app) : go(res, '/login');
       if (path === '/login') return send(res, 200, TYPES['.html'], html.login);
-      if (path === '/admin') return me?.role === 'admin' ? send(res, 200, TYPES['.html'], html.admin) : go(res, me ? '/' : '/login');
+      if (path === '/admin') return me && must(me) ? go(res, '/login?2fa') : me?.role === 'admin' ? send(res, 200, TYPES['.html'], html.admin) : go(res, me ? '/' : '/login');
       return send(res, 404, 'text/plain; charset=utf-8', 'Diese Seite gibt es nicht.');
     }
     if (path.startsWith('/api/v1/')) {
@@ -242,11 +289,12 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
     }
     // Fremde Seiten dürfen nichts auslösen: Herkunft muss die eigene sein.
     if (!get && req.headers.origin !== origin) throw bad(403, `Diese Adresse passt nicht. Öffne die App über ${origin}.`);
-    let id, key = `${req.method} ${path}`; const m = path.match(/^(\/api\/(?:docs|keys|admin\/users)\/)([\w-]{1,64})(\/link)?$/); if (m) { id = m[2]; key = `${req.method} ${m[1]}:id${m[3] ?? ''}`; }
+    let id, key = `${req.method} ${path}`; const m = path.match(/^(\/api\/(?:docs|keys|admin\/users)\/)([\w-]{1,64})(\/link|\/2fa-reset)?$/); if (m) { id = m[2]; key = `${req.method} ${m[1]}:id${m[3] ?? ''}`; }
     let r; if (Object.hasOwn(open, key)) r = await open[key](req, res);
     else {
       const me = who(req); if (!me) throw bad(401, 'Bitte melde dich neu an.');
       const f = Object.hasOwn(user, key) ? user[key] : Object.hasOwn(admin, key) ? admin[key] : null; if (!f) throw bad(404, 'Das gibt es nicht.');
+      if (must(me) && !['GET /api/me', 'POST /api/logout', 'POST /api/2fa/start', 'POST /api/2fa/on'].includes(key)) throw Object.assign(bad(403, 'Richte zuerst die Anmeldung in zwei Schritten ein.'), { code: '2fa' });
       if (Object.hasOwn(admin, key) && me.role !== 'admin') throw bad(403, 'Dafür brauchst du Adminrechte.');
       r = await f(req, res, me, id);
     }
@@ -255,7 +303,7 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
   const server = http.createServer({ requestTimeout: 60000, headersTimeout: 15000 }, (req, res) => handle(req, res).catch(e => {
     if (!e.status) console.error(e); if (res.headersSent) return res.destroy();
     if (e.retry) res.setHeader('Retry-After', e.retry); if (!req.complete) res.setHeader('Connection', 'close');
-    send(res, e.status || 500, 'application/json', JSON.stringify({ error: e.status ? e.message : 'Da ist etwas schiefgegangen. Versuch es noch einmal.', ...(e.status === 429 ? { code: 'limit' } : {}) }));
+    send(res, e.status || 500, 'application/json', JSON.stringify({ error: e.status ? e.message : 'Da ist etwas schiefgegangen. Versuch es noch einmal.', ...(e.status === 429 ? { code: 'limit' } : e.status && typeof e.code === 'string' ? { code: e.code } : {}) }));
   }));
   return { server, db, setupCode: setup, close: () => new Promise(r => { clearInterval(timer); rate.stop(); server.closeAllConnections(); server.close(() => { db.close(); r(); }); }) };
 }

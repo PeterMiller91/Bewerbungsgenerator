@@ -9,8 +9,12 @@
     <p id="intro" class="hint" hidden></p>
     <label id="lName" hidden>Name<input name="name" autocomplete="name" maxlength="100"></label>
     <label id="lMail">E-Mail<input name="email" type="email" autocomplete="username" maxlength="200" required></label>
-    <label>Passwort<input name="password" type="password" autocomplete="current-password" maxlength="200" required aria-describedby="pwHint"></label>
+    <label id="lPw">Passwort<input name="password" type="password" autocomplete="current-password" maxlength="200" required aria-describedby="pwHint"></label>
     <p id="pwHint" class="hint" hidden>Mindestens 12 Zeichen. Vier zufällige Wörter sind sicher und leicht zu merken.</p>
+    <div id="qrBox" class="qr" hidden><p>Scanne das Bild mit einer Authenticator-App, zum Beispiel Google Authenticator, Microsoft Authenticator oder 2FAS.</p><img id="qr" alt="QR-Code für die Authenticator-App" width="200" height="200"><p class="hint">Am Handy oder ohne Kamera: In der App „Schlüssel eingeben“ wählen.<br><b id="secret"></b></p></div>
+    <label id="lCode" hidden>Code aus der App<input name="code" autocomplete="one-time-code" maxlength="40" autocapitalize="characters" spellcheck="false"></label>
+    <p id="codeHint" class="hint" hidden>Kein Handy zur Hand? Gib einen deiner Ersatzcodes ein. Sind auch die weg, setzt die Verwaltung die 2FA zurück.</p>
+    <div id="codesBox" class="qr" hidden><p>Jeder Code ersetzt einmal das Handy. Speichere sie getrennt vom Passwort, sie werden nur jetzt angezeigt.</p><pre id="codes"></pre><button type="button" id="copyCodes">Codes kopieren</button></div>
     <label id="lSetup" hidden>Einrichtungscode<input name="setup" autocomplete="off"></label>
     <p id="err" class="err red" role="alert"></p>
     <button class="blue" id="send">Anmelden</button>
