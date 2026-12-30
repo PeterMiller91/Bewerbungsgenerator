@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><title>Anmelden – Bewerbungsapp</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/server.css"></head><body>
+<header class="band"><h1>Bewerbungsapp</h1></header>
+<main class="gate">
+  <form id="f" method="post">
+    <h2 id="title">Anmelden</h2>
+    <p id="intro" class="hint" hidden></p>
+    <label id="lName" hidden>Name<input name="name" autocomplete="name" maxlength="100"></label>
+    <label id="lMail">E-Mail<input name="email" type="email" autocomplete="username" maxlength="200" required></label>
+    <label>Passwort<input name="password" type="password" autocomplete="current-password" maxlength="200" required aria-describedby="pwHint"></label>
+    <p id="pwHint" class="hint" hidden>Mindestens 12 Zeichen. Vier zufällige Wörter sind sicher und leicht zu merken.</p>
+    <label id="lSetup" hidden>Einrichtungscode<input name="setup" autocomplete="off"></label>
+    <p id="err" class="err red" role="alert"></p>
+    <button class="blue" id="send">Anmelden</button>
+    <p id="forgot" class="hint">Passwort vergessen? Lass dir von der Verwaltung einen neuen Link geben.</p>
+  </form>
+  <p class="swap" id="swapBox"><button type="button" class="link" id="swap">Neues Konto anlegen</button></p>
+  <noscript><p>Für die App muss JavaScript eingeschaltet sein.</p></noscript>
+</main><script src="/login.js"></script></body></html>

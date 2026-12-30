@@ -2,8 +2,10 @@
 const Export = (() => {
   const CDN = 'https://cdnjs.cloudflare.com/ajax/libs/', NPM = 'https://cdn.jsdelivr.net/npm/';
   const loaded = {};
+  // Mit eigenem Server kommen die Bibliotheken von dort, nichts von Dritten.
+  const own = url => window.claude?.server ? '/vendor/' + url.split('/').pop() : url;
   const lib = url => loaded[url] ??= new Promise((ok, no) => {
-    const s = document.createElement('script'); s.src = url; s.onload = ok;
+    const s = document.createElement('script'); s.src = own(url); s.onload = ok;
     s.onerror = () => { delete loaded[url]; no(Error('Eine benötigte Programmbibliothek konnte nicht geladen werden.')); };
     document.head.append(s);
   });
@@ -115,7 +117,7 @@ const Export = (() => {
     if (n.endsWith('.docx')) { await lib(CDN + 'mammoth/1.8.0/mammoth.browser.min.js'); return { text: (await mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() })).value }; }
     if (n.endsWith('.pdf')) {
       const u = CDN + 'pdf.js/3.11.174/'; await lib(u + 'pdf.min.js'); await lib(u + 'pdf.worker.min.js');
-      pdfjsLib.GlobalWorkerOptions.workerSrc = u + 'pdf.worker.min.js';
+      pdfjsLib.GlobalWorkerOptions.workerSrc = own(u + 'pdf.worker.min.js');
       const doc = await pdfjsLib.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false }).promise; let text = '';
       for (let i = 1; i <= Math.min(doc.numPages, 12); i++) for (const t of (await (await doc.getPage(i)).getTextContent()).items) text += t.str + (t.hasEOL ? '\n' : ' ');
       text = text.replace(/ {2,}/g, ' '); if (text.replace(/\s/g, '').length > 150) return { text };

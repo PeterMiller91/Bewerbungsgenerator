@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><title>Benutzer – Bewerbungsapp</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/server.css"></head><body>
+<header class="band"><div class="top"><h1>Benutzer</h1><div><a class="btn ghost" href="/">Zur App</a></div></div></header>
+<main class="adm">
+  <p id="msg" role="status" hidden></p>
+  <div id="linkbox" class="linkbox" hidden><b id="linkFor"></b><input id="linkUrl" readonly aria-label="Link"><p class="hint">Gilt 24 Stunden und nur einmal. Schick ihn der Person direkt. Er wird hier nicht noch einmal angezeigt.</p><div><button type="button" id="copy" class="blue">Link kopieren</button></div></div>
+  <section><h2>Person hinzufügen</h2><form id="new" class="panel new"><label>Name<input name="name" maxlength="100" required autocomplete="off"></label><label>E-Mail<input name="email" type="email" maxlength="200" required autocomplete="off"></label><button class="blue">Hinzufügen</button></form></section>
+  <section><h2 id="count">Konten</h2><div id="users" class="users"></div></section>
+  <section><h2>Protokoll</h2><ul id="log" class="loglist"></ul></section>
+</main>
+<dialog id="ask" aria-labelledby="askT"><div class="dhead"><h2 id="askT"></h2></div><p id="askP"></p><div class="dfoot"><button type="button" id="askNo">Abbrechen</button> <button type="button" id="askYes" class="blue"></button></div></dialog>
+<script src="/admin.js"></script></body></html>

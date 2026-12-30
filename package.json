@@ -1,0 +1,20 @@
+{
+  "name": "bewerbungsgenerator",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server/index.js",
+    "test": "node --disable-warning=ExperimentalWarning --test server/test.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "docx": "^8.5.0",
+    "jspdf": "^4.2.1",
+    "mammoth": "^1.13.1",
+    "pdfjs-dist": "^3.11.174"
+  }
+}

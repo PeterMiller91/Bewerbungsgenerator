@@ -1,0 +1,217 @@
+import http from 'node:http';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join, extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomUUID, createHash } from 'node:crypto';
+import { openDb } from './db.js';
+import { token, sha, hashPassword, checkPassword, passwordProblem, limiter } from './security.js';
+import { makeAi } from './ai.js';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url)), WEB = join(ROOT, 'server/web'), DAY = 864e5;
+const IDLE = 7 * DAY, MAXAGE = 30 * DAY, LINK = DAY, MB = 1024 * 1024;
+const bad = (status, m) => Object.assign(Error(m), { status, shown: true });
+
+/* Nur diese Dateien werden ausgeliefert. */
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.ttf': 'font/ttf', '.txt': 'text/plain; charset=utf-8' };
+function loadFiles() {
+  const f = new Map(), add = (url, path, open) => { const body = readFileSync(path); f.set(url, { body, type: TYPES[extname(path)], etag: `"${createHash('sha256').update(body).digest('base64url').slice(0, 22)}"`, open }); };
+  for (const n of ['app.js', 'export.js', 'templates.js', 'style.css', 'doc.css']) add('/' + n, join(ROOT, n), true);
+  for (const n of readdirSync(join(ROOT, 'fonts'))) add('/fonts/' + n, join(ROOT, 'fonts', n), true);
+  for (const n of ['server.css', 'login.js', 'platform.js', 'admin.js']) add('/' + n, join(WEB, n), true);
+  for (const p of ['jspdf/dist/jspdf.umd.min.js', 'docx/build/index.umd.js', 'mammoth/mammoth.browser.min.js', 'pdfjs-dist/build/pdf.min.js', 'pdfjs-dist/build/pdf.worker.min.js']) add('/vendor/' + p.split('/').pop(), join(ROOT, 'node_modules', p), true);
+  return f;
+}
+const page = n => readFileSync(join(WEB, n), 'utf8');
+// Die App selbst bleibt dieselbe Datei wie in der Claude-Fassung; hier kommen Konto und Server dazu.
+const appPage = () => readFileSync(join(ROOT, 'index.html'), 'utf8').replace(/<link rel="stylesheet" href="https:[^>]*>\n?/, '').replace(/<meta name="claude:search"[^>]*>\n?/, '')
+  .replace('</head>', '<link rel="stylesheet" href="server.css">\n</head>').replace('<script src="templates.js">', '<script src="platform.js"></script><script src="templates.js">');
+
+export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultLimit = 40, totalLimit = 500, log = console.log }) {
+  const origin = new URL(publicUrl).origin, secure = origin.startsWith('https:'), COOKIE = secure ? '__Host-sid' : 'sid';
+  const db = openDb(dataDir), rate = limiter(), files = loadFiles(), running = new Map();
+  const html = { app: appPage(), login: page('login.html'), admin: page('admin.html') };
+  const now = () => Date.now(), today = () => new Date().toISOString().slice(0, 10);
+  const note = (who, what) => db.run('INSERT INTO log (at, who, what) VALUES (?, ?, ?)', now(), who, what);
+
+  const noAdmin = () => !db.get("SELECT 1 FROM users WHERE role = 'admin'");
+  let setup = noAdmin() ? token().slice(0, 20) : null;
+  if (setup) log(`\nErste Einrichtung: Öffne ${origin}/login?neu und registriere dich mit diesem Einrichtungscode: ${setup}\n`);
+
+  function tidy() { db.run('DELETE FROM sessions WHERE seen < ? OR created < ?', now() - IDLE, now() - MAXAGE); db.run('DELETE FROM links WHERE expires < ?', now()); db.run('DELETE FROM log WHERE at < ?', now() - 90 * DAY); db.run('DELETE FROM usage WHERE day < ?', new Date(now() - 90 * DAY).toISOString().slice(0, 10)); }
+  tidy(); const timer = setInterval(tidy, 36e5); timer.unref();
+
+  /* ---------- Sitzung ---------- */
+  const cookie = (v, age) => `${COOKIE}=${v}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${secure ? '; Secure' : ''}`;
+  const sid = req => (req.headers.cookie || '').split(/;\s*/).find(c => c.startsWith(COOKIE + '='))?.slice(COOKIE.length + 1);
+  function who(req) {
+    const s = sid(req); if (!s) return null; const h = sha(s);
+    const u = db.get(`SELECT u.id, u.email, u.name, u.role, u.ai_limit, s.seen FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.hash = ? AND u.status = 'active' AND s.seen > ? AND s.created > ?`, h, now() - IDLE, now() - MAXAGE);
+    if (u && now() - u.seen > 6e4) db.run('UPDATE sessions SET seen = ? WHERE hash = ?', now(), h);
+    return u ? { ...u, session: h } : null;
+  }
+  function signIn(req, res, id) {
+    const old = sid(req), s = token(); if (old) db.run('DELETE FROM sessions WHERE hash = ?', sha(old));
+    db.run('INSERT INTO sessions (hash, user_id, created, seen) VALUES (?, ?, ?, ?)', sha(s), id, now(), now()); db.run('UPDATE users SET last_login = ? WHERE id = ?', now(), id);
+    res.setHeader('Set-Cookie', cookie(s, MAXAGE / 1000));
+  }
+  const ip = req => (trustProxy && (req.headers['x-forwarded-for'] || '').split(',').pop().trim()) || req.socket.remoteAddress;
+
+  /* ---------- Eingaben ---------- */
+  async function body(req, max) {
+    if (!/^application\/json\b/.test(req.headers['content-type'] || '')) throw bad(415, 'Falsches Format.');
+    if (+req.headers['content-length'] > max) throw bad(413, 'Das ist zu groß.');
+    const parts = []; let n = 0; for await (const c of req) { if ((n += c.length) > max) throw bad(413, 'Das ist zu groß.'); parts.push(c); }
+    try { const v = JSON.parse(Buffer.concat(parts).toString('utf8')); if (v && typeof v === 'object' && !Array.isArray(v)) return v; } catch {}
+    throw bad(400, 'Die Anfrage war nicht lesbar.');
+  }
+  const mail = v => { v = typeof v === 'string' ? v.trim().toLowerCase() : ''; if (v.length > 200 || !/^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/.test(v)) throw bad(400, 'Diese E-Mail-Adresse stimmt nicht.'); return v; };
+  const nameOf = v => { v = typeof v === 'string' ? v.replace(/[\p{C}]/gu, '').trim() : ''; if (!v || v.length > 100) throw bad(400, 'Gib einen Namen ein.'); return v; };
+  const goodPw = (pw, email) => { const p = passwordProblem(pw, email); if (p) throw bad(400, p); return pw; };
+  const addUser = (email, name, hash, role, status) => { const id = randomUUID(); db.run('INSERT INTO users (id, email, name, hash, role, status, ai_limit, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', id, email, name, hash, role, status, defaultLimit, now()); return id; };
+  const kick = (id, keep = '') => db.run('DELETE FROM sessions WHERE user_id = ? AND hash <> ?', id, keep);
+  function newLink(id) { const t = token(); db.run('INSERT OR REPLACE INTO links (hash, user_id, expires) VALUES (?, ?, ?)', sha(t), id, now() + LINK); return `${origin}/login#code=${t}`; }
+  async function confirm(me, pw) { rate.hit('pw:' + me.id, 8, 15); if (!await checkPassword(String(pw ?? '').slice(0, 200), db.get('SELECT hash FROM users WHERE id = ?', me.id)?.hash)) throw bad(403, 'Das aktuelle Passwort stimmt nicht.'); rate.clear('pw:' + me.id); }
+
+  /* ---------- Offene Wege ---------- */
+  const open = {
+    'GET /api/setup': () => ({ setup: !!setup }),
+    async 'POST /api/register'(req, res) {
+      rate.hit('reg:' + ip(req), 6, 60); const b = await body(req, 4096), email = mail(b.email), name = nameOf(b.name); goodPw(b.password, email);
+      const code = typeof b.setup === 'string' ? b.setup.trim() : '';
+      if (setup) { if (sha(code) !== sha(setup)) throw bad(403, 'Der Einrichtungscode stimmt nicht. Er steht in der Ausgabe des Servers.'); }
+      else if (db.get("SELECT count(*) n FROM users WHERE status = 'pending'").n >= 200) throw bad(503, 'Gerade sind keine neuen Anmeldungen möglich.');
+      const hash = await hashPassword(b.password);
+      const first = db.tx(() => { // Einrichtungscode gilt genau einmal
+        if (code && setup && code === setup) { if (!noAdmin()) throw bad(403, 'Die Einrichtung ist schon abgeschlossen.'); return addUser(email, name, hash, 'admin', 'active'); }
+        if (!db.get('SELECT 1 FROM users WHERE email = ?', email)) addUser(email, name, hash, 'user', 'pending'); return null;
+      });
+      if (first) { setup = null; note(email, 'Admin-Konto eingerichtet'); signIn(req, res, first); return { ok: true }; }
+      return { waiting: true }; // gleiche Antwort, auch wenn es das Konto schon gibt
+    },
+    async 'POST /api/login'(req, res) {
+      const b = await body(req, 4096), email = typeof b.email === 'string' ? b.email.trim().toLowerCase().slice(0, 200) : '', a = ip(req), pw = typeof b.password === 'string' ? b.password.slice(0, 200) : '';
+      rate.hit('in:' + a, 40, 15); rate.hit(`in:${a}:${email}`, 6, 15); rate.hit('mail:' + email, 60, 60);
+      const u = db.get('SELECT id, hash, status FROM users WHERE email = ?', email), ok = await checkPassword(pw, u?.hash);
+      if (!ok) throw bad(401, 'E-Mail oder Passwort stimmt nicht.');
+      const s = db.get('SELECT status, hash FROM users WHERE id = ?', u.id); if (s?.hash !== u.hash) throw bad(401, 'E-Mail oder Passwort stimmt nicht.');
+      if (s.status === 'pending') throw bad(403, 'Dein Konto wartet noch auf die Freischaltung.');
+      if (s.status === 'blocked') throw bad(403, 'Dieses Konto ist gesperrt.');
+      rate.clear(`in:${a}:${email}`); signIn(req, res, u.id); return { ok: true };
+    },
+    async 'POST /api/password-link'(req, res) {
+      rate.hit('link:' + ip(req), 15, 15); const b = await body(req, 4096), h = sha(String(b.code ?? '')), find = () => db.get(`SELECT u.id, u.email, u.status FROM links l JOIN users u ON u.id = l.user_id WHERE l.hash = ? AND l.expires > ?`, h, now());
+      const gone = bad(410, 'Dieser Link ist abgelaufen oder schon benutzt. Lass dir einen neuen geben.'), u = find(); if (!u) throw gone; if (u.status !== 'active') throw bad(403, 'Dieses Konto ist nicht freigeschaltet.');
+      goodPw(b.password, u.email); const hash = await hashPassword(b.password);
+      db.tx(() => { if (find()?.status !== 'active' || !db.run('DELETE FROM links WHERE hash = ?', h).changes) throw gone; db.run('UPDATE users SET hash = ? WHERE id = ?', hash, u.id); kick(u.id); });
+      note(u.email, 'Passwort über Link gesetzt'); signIn(req, res, u.id); return { ok: true };
+    }
+  };
+
+  /* ---------- Angemeldet ---------- */
+  const used = id => db.get('SELECT calls FROM usage WHERE user_id = ? AND day = ?', id, today())?.calls ?? 0;
+  const user = {
+    'GET /api/me': (req, res, me) => ({ id: me.id, email: me.email, name: me.name, admin: me.role === 'admin', used: used(me.id), limit: me.ai_limit }),
+    'POST /api/logout'(req, res, me) { db.run('DELETE FROM sessions WHERE hash = ?', me.session); res.setHeader('Set-Cookie', cookie('', 0)); res.setHeader('Clear-Site-Data', '"cache", "storage"'); return { ok: true }; },
+    'POST /api/logout-others'(req, res, me) { return { ended: Number(kick(me.id, me.session).changes) }; },
+    async 'POST /api/password'(req, res, me) { const b = await body(req, 4096); await confirm(me, b.old); goodPw(b.password, me.email); const h = await hashPassword(b.password); db.run('UPDATE users SET hash = ? WHERE id = ?', h, me.id); db.run('DELETE FROM links WHERE user_id = ?', me.id); kick(me.id); signIn(req, res, me.id); note(me.email, 'Passwort geändert'); return { ok: true }; },
+    async 'POST /api/delete-account'(req, res, me) {
+      const b = await body(req, 4096); await confirm(me, b.old);
+      if (me.role === 'admin' && db.get("SELECT count(*) n FROM users WHERE role = 'admin' AND status = 'active'").n < 2) throw bad(409, 'Du bist die einzige Admin-Person. Ernenne zuerst eine zweite.');
+      db.run('DELETE FROM users WHERE id = ?', me.id); note('–', 'Ein Konto wurde von seiner Person gelöscht'); res.setHeader('Set-Cookie', cookie('', 0)); res.setHeader('Clear-Site-Data', '"cache", "storage"'); return { ok: true };
+    },
+    'GET /api/docs': (req, res, me) => ({ docs: db.all('SELECT id, json FROM docs WHERE user_id = ?', me.id).map(d => ({ id: d.id, data: JSON.parse(d.json) })) }),
+    async 'PUT /api/docs/:id'(req, res, me, id) {
+      const json = JSON.stringify(await body(req, 3 * MB)), s = db.get('SELECT count(*) n, coalesce(sum(length(json)), 0) size FROM docs WHERE user_id = ? AND id <> ?', me.id, id);
+      if (s.n >= 500 || s.size + json.length > 60 * MB) throw bad(413, 'Dein Speicher ist voll. Lösche alte Bewerbungen.');
+      if (!who(req)) throw bad(401, 'Bitte melde dich neu an.');
+      db.run('INSERT INTO docs (user_id, id, json, updated) VALUES (?, ?, ?, ?) ON CONFLICT (user_id, id) DO UPDATE SET json = excluded.json, updated = excluded.updated', me.id, id, json, now()); return { ok: true };
+    },
+    'DELETE /api/docs/:id'(req, res, me, id) { db.run('DELETE FROM docs WHERE user_id = ? AND id = ?', me.id, id); return { ok: true }; },
+    async 'POST /api/ai'(req, res, me) {
+      const b = await body(req, 14 * MB), images = b.images ?? [];
+      if (typeof b.prompt !== 'string' || !b.prompt || b.prompt.length > 120000) throw bad(400, 'Der Text ist zu lang. Kürze ihn und versuch es erneut.');
+      if (!Array.isArray(images) || images.length > 5 || images.some(i => !['image/jpeg', 'image/png', 'image/webp'].includes(i?.type) || typeof i.data !== 'string' || !/^[A-Za-z0-9+/]+=*$/.test(i.data))) throw bad(400, 'Das Bild konnte nicht gelesen werden. Nimm eine andere Datei.');
+      if ((running.get(me.id) ?? 0) >= 3) throw bad(429, 'Es laufen schon Anfragen. Warte, bis sie fertig sind.');
+      if (used(me.id) >= me.ai_limit) throw bad(429, 'Dein Tageslimit ist erreicht. Morgen geht es weiter.');
+      if (db.get('SELECT coalesce(sum(calls), 0) n FROM usage WHERE day = ?', today()).n >= totalLimit) throw bad(429, 'Das Tageslimit der App ist erreicht. Morgen geht es weiter.');
+      db.run('INSERT INTO usage (user_id, day, calls) VALUES (?, ?, 1) ON CONFLICT (user_id, day) DO UPDATE SET calls = calls + 1', me.id, today());
+      running.set(me.id, (running.get(me.id) ?? 0) + 1);
+      const stop = new AbortController(); res.on('close', () => stop.abort());
+      // Leerzeichen halten die Verbindung offen; davor stehendes Leerzeichen ist gültiges JSON.
+      res.writeHead(200, { 'Content-Type': 'application/json', 'X-Accel-Buffering': 'no' }); res.write(' '); const beat = setInterval(() => res.write(' '), 10000);
+      try { const data = await ai({ prompt: b.prompt, images, web: b.web === true }, stop.signal); res.end(JSON.stringify({ data })); }
+      catch (e) { if (!e.shown && !stop.signal.aborted) console.error(e); if (!res.destroyed) res.end(JSON.stringify({ error: e.shown ? e.message : 'Das hat nicht geklappt. Versuch es noch einmal.' })); }
+      finally { clearInterval(beat); const n = running.get(me.id) - 1; n > 0 ? running.set(me.id, n) : running.delete(me.id); }
+    }
+  };
+
+  /* ---------- Verwaltung ---------- */
+  const target = (me, id) => { if (id === me.id) throw bad(409, 'Dein eigenes Konto änderst du über „Konto“.'); const u = db.get('SELECT id, email, role, status FROM users WHERE id = ?', id); if (!u) throw bad(404, 'Dieses Konto gibt es nicht mehr.'); return u; };
+  const admin = {
+    'GET /api/admin/users': (req, res, me) => ({ me: me.id, users: db.all(`SELECT u.id, u.email, u.name, u.role, u.status, u.ai_limit AS "limit", u.created, u.last_login AS login, u.hash <> '' AS ready, (SELECT count(*) FROM docs d WHERE d.user_id = u.id AND d.id <> 'profile') AS apps, coalesce((SELECT calls FROM usage g WHERE g.user_id = u.id AND g.day = ?), 0) AS used FROM users u ORDER BY u.status = 'pending' DESC, u.name COLLATE NOCASE`, today()) }),
+    'GET /api/admin/log': () => ({ log: db.all('SELECT at, who, what FROM log ORDER BY id DESC LIMIT 60') }),
+    async 'POST /api/admin/users'(req, res, me) { const b = await body(req, 4096), email = mail(b.email), name = nameOf(b.name); if (db.get('SELECT 1 FROM users WHERE email = ?', email)) throw bad(409, 'Für diese Adresse gibt es schon ein Konto.'); const id = addUser(email, name, '', 'user', 'active'); note(me.email, `Konto angelegt: ${email}`); return { id, link: newLink(id) }; },
+    async 'PATCH /api/admin/users/:id'(req, res, me, id) {
+      const b = await body(req, 4096), u = target(me, id);
+      if ('status' in b) { if (!['active', 'blocked'].includes(b.status)) throw bad(400, 'Ungültiger Wert.'); db.run('UPDATE users SET status = ? WHERE id = ?', b.status, id); if (b.status !== 'active') { kick(id); db.run('DELETE FROM links WHERE user_id = ?', id); } note(me.email, `${b.status === 'active' ? (u.status === 'pending' ? 'Freigeschaltet' : 'Entsperrt') : 'Gesperrt'}: ${u.email}`); }
+      if ('role' in b) { if (!['user', 'admin'].includes(b.role)) throw bad(400, 'Ungültiger Wert.'); db.run('UPDATE users SET role = ? WHERE id = ?', b.role, id); kick(id); note(me.email, `${b.role === 'admin' ? 'Zum Admin ernannt' : 'Adminrechte entzogen'}: ${u.email}`); }
+      if ('limit' in b) { if (!Number.isInteger(b.limit) || b.limit < 0 || b.limit > 1000) throw bad(400, 'Das Limit muss zwischen 0 und 1000 liegen.'); db.run('UPDATE users SET ai_limit = ? WHERE id = ?', b.limit, id); note(me.email, `Tageslimit ${b.limit}: ${u.email}`); }
+      return { ok: true };
+    },
+    'POST /api/admin/users/:id/link'(req, res, me, id) { const u = target(me, id); if (u.status !== 'active') throw bad(409, 'Schalte das Konto zuerst frei.'); note(me.email, `Passwort-Link erstellt: ${u.email}`); return { link: newLink(id) }; },
+    'DELETE /api/admin/users/:id'(req, res, me, id) { target(me, id); db.run('DELETE FROM users WHERE id = ?', id); note(me.email, 'Ein Konto mit allen Daten gelöscht'); return { ok: true }; }
+  };
+
+  /* ---------- Verteiler ---------- */
+  const HEAD = {
+    'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Resource-Policy': 'same-origin', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    ...(secure ? { 'Strict-Transport-Security': 'max-age=31536000' } : {})
+  };
+  const send = (res, status, type, data) => { res.writeHead(status, { 'Content-Type': type }); res.end(data); };
+  const go = (res, to) => { res.writeHead(303, { Location: to }); res.end(); };
+  async function handle(req, res) {
+    for (const [k, v] of Object.entries(HEAD)) res.setHeader(k, v); res.setHeader('Cache-Control', 'no-store');
+    const path = req.url.split('?')[0], get = req.method === 'GET' || req.method === 'HEAD';
+    if (path === '/health') return send(res, 200, 'text/plain', 'ok');
+    if (!path.startsWith('/api/')) {
+      if (!get) throw bad(405, 'Nicht erlaubt.');
+      const f = files.get(path);
+      if (f) { res.setHeader('Cache-Control', 'no-cache'); res.setHeader('ETag', f.etag); if (req.headers['if-none-match'] === f.etag) { res.writeHead(304); return res.end(); } return send(res, 200, f.type, f.body); }
+      const me = who(req);
+      if (path === '/') return me ? send(res, 200, TYPES['.html'], html.app) : go(res, '/login');
+      if (path === '/login') return send(res, 200, TYPES['.html'], html.login);
+      if (path === '/admin') return me?.role === 'admin' ? send(res, 200, TYPES['.html'], html.admin) : go(res, me ? '/' : '/login');
+      return send(res, 404, 'text/plain; charset=utf-8', 'Diese Seite gibt es nicht.');
+    }
+    // Fremde Seiten dürfen nichts auslösen: Herkunft muss die eigene sein.
+    if (!get && req.headers.origin !== origin) throw bad(403, `Diese Adresse passt nicht. Öffne die App über ${origin}.`);
+    let id, key = `${req.method} ${path}`; const m = path.match(/^(\/api\/(?:docs|admin\/users)\/)([\w-]{1,64})(\/link)?$/); if (m) { id = m[2]; key = `${req.method} ${m[1]}:id${m[3] ?? ''}`; }
+    let r; if (Object.hasOwn(open, key)) r = await open[key](req, res);
+    else {
+      const me = who(req); if (!me) throw bad(401, 'Bitte melde dich neu an.');
+      const f = Object.hasOwn(user, key) ? user[key] : Object.hasOwn(admin, key) ? admin[key] : null; if (!f) throw bad(404, 'Das gibt es nicht.');
+      if (Object.hasOwn(admin, key) && me.role !== 'admin') throw bad(403, 'Dafür brauchst du Adminrechte.');
+      r = await f(req, res, me, id);
+    }
+    if (!res.headersSent) send(res, 200, 'application/json', JSON.stringify(r));
+  }
+  const server = http.createServer({ requestTimeout: 60000, headersTimeout: 15000 }, (req, res) => handle(req, res).catch(e => {
+    if (!e.status) console.error(e); if (res.headersSent) return res.destroy();
+    if (e.retry) res.setHeader('Retry-After', e.retry); if (!req.complete) res.setHeader('Connection', 'close');
+    send(res, e.status || 500, 'application/json', JSON.stringify({ error: e.status ? e.message : 'Da ist etwas schiefgegangen. Versuch es noch einmal.' }));
+  }));
+  return { server, db, setupCode: () => setup, close: () => new Promise(r => { clearInterval(timer); rate.stop(); server.closeAllConnections(); server.close(() => { db.close(); r(); }); }) };
+}
+
+/* ---------- Start ---------- */
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const e = process.env, port = +(e.PORT || 3000), publicUrl = e.PUBLIC_URL || `http://localhost:${port}`, u = new URL(publicUrl), local = ['localhost', '127.0.0.1'].includes(u.hostname);
+  if (u.protocol !== 'https:' && !local) { console.error('PUBLIC_URL muss mit https:// beginnen. Ohne Verschlüsselung wären Passwörter mitlesbar.'); process.exit(1); }
+  const num = (v, d) => v === undefined || v === '' ? d : +v;
+  if (!e.ANTHROPIC_API_KEY) console.warn('ANTHROPIC_API_KEY fehlt: Anmelden und Bearbeiten gehen, automatisches Schreiben nicht.');
+  let ai; const app = createApp({ dataDir: e.DATA_DIR || join(ROOT, 'data'), publicUrl, trustProxy: e.TRUST_PROXY === '1', defaultLimit: num(e.AI_LIMIT_USER, 40), totalLimit: num(e.AI_LIMIT_TOTAL, 500),
+    ai: (...a) => { if (!e.ANTHROPIC_API_KEY) throw bad(503, 'Das automatische Schreiben ist noch nicht eingerichtet. Sag der Verwaltung Bescheid.'); return (ai ??= makeAi({ model: e.CLAUDE_MODEL || undefined }))(...a); } });
+  app.server.listen(port, e.HOST || (e.PUBLIC_URL && !local ? '0.0.0.0' : '127.0.0.1'), () => console.log(`Läuft auf ${publicUrl}`));
+  for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => app.close().then(() => process.exit(0)));
+}

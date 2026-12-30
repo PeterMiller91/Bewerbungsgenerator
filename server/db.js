@@ -1,0 +1,32 @@
+// Datenbank: eine SQLite-Datei. Alle Abfragen mit Platzhaltern.
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync, chmodSync } from 'node:fs';
+import { join } from 'node:path';
+
+export function openDb(dir) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = join(dir, 'app.db'), db = new DatabaseSync(file); chmodSync(file, 0o600);
+  db.exec(`
+    PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA secure_delete = ON;
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL, hash TEXT NOT NULL DEFAULT '',
+      role TEXT NOT NULL CHECK (role IN ('user','admin')), status TEXT NOT NULL CHECK (status IN ('pending','active','blocked')),
+      ai_limit INTEGER NOT NULL, created INTEGER NOT NULL, last_login INTEGER) STRICT;
+    CREATE TABLE IF NOT EXISTS sessions (
+      hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, created INTEGER NOT NULL, seen INTEGER NOT NULL) STRICT;
+    CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+    CREATE TABLE IF NOT EXISTS links (
+      hash TEXT PRIMARY KEY, user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL) STRICT;
+    CREATE TABLE IF NOT EXISTS docs (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, id TEXT NOT NULL, json TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY (user_id, id)) STRICT;
+    CREATE TABLE IF NOT EXISTS usage (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, day TEXT NOT NULL, calls INTEGER NOT NULL, PRIMARY KEY (user_id, day)) STRICT;
+    CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, who TEXT NOT NULL, what TEXT NOT NULL) STRICT;
+  `);
+  const cache = new Map(), q = sql => cache.get(sql) ?? cache.set(sql, db.prepare(sql)).get(sql);
+  return {
+    get: (sql, ...a) => q(sql).get(...a), all: (sql, ...a) => q(sql).all(...a), run: (sql, ...a) => q(sql).run(...a),
+    tx(f) { db.exec('BEGIN IMMEDIATE'); try { const r = f(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } },
+    close: () => db.close()
+  };
+}
