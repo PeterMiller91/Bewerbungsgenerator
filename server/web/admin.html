@@ -6,6 +6,8 @@
 <main class="adm">
   <p id="msg" role="status" hidden></p>
   <div id="linkbox" class="linkbox" hidden><b id="linkFor"></b><input id="linkUrl" readonly aria-label="Link"><p class="hint">Gilt 24 Stunden und nur einmal. Schick ihn der Person direkt. Er wird hier nicht noch einmal angezeigt.</p><div><button type="button" id="copy" class="blue">Link kopieren</button></div></div>
+  <section><h2>Limits</h2><form id="limits" class="panel lims"><p class="hint">Eine Bewerbung braucht drei Claude-Anfragen, und jede kostet Geld. Konten ohne Limit zählen beim Tageslimit der App nicht mit. Admins haben von Anfang an kein Limit.</p>
+    <div id="limUser"></div><div id="limApp"></div><button class="blue">Limits speichern</button></form></section>
   <section><h2>Person hinzufügen</h2><form id="new" class="panel new"><label>Name<input name="name" maxlength="100" required autocomplete="off"></label><label>E-Mail<input name="email" type="email" maxlength="200" required autocomplete="off"></label><button class="blue">Hinzufügen</button></form></section>
   <section><h2 id="count">Konten</h2><div id="users" class="users"></div></section>
   <section><h2>Protokoll</h2><ul id="log" class="loglist"></ul></section>

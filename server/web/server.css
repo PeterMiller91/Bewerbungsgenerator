@@ -1,6 +1,6 @@
 @font-face{font-family:Inter;src:url(fonts/inter-400.ttf);font-weight:400}
 @font-face{font-family:Inter;src:url(fonts/inter-600.ttf);font-weight:500 600}
-.top>div{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}.top a.ghost{color:#fff;text-decoration:none}
+.top a.ghost{color:#fff;text-decoration:none}
 .gate{max-width:440px;margin:0 auto;padding:32px 16px 64px}.gate form,.panel{background:var(--bg);padding:24px;display:grid;gap:14px;border-radius:4px}
 .gate label input,#konto label input{margin-top:6px}.gate .hint,.hint{font-size:14px;color:var(--soft);margin:0}.err{font-weight:600;margin:0}.err:empty{display:none}
 .gate .swap{margin:18px 0 0;text-align:center}
@@ -11,7 +11,8 @@
 .adm .new{display:grid;grid-template-columns:1fr 1fr auto;gap:12px;align-items:end}.adm .new label input{margin-top:6px}
 .users{display:grid;gap:2px}.u{background:var(--bg);padding:16px 20px;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,auto);gap:8px 24px;align-items:center}
 .u b,.u span{display:block;overflow-wrap:anywhere}.u span{font-size:14px;color:var(--soft)}.u .tag{display:inline-block;font-size:13px;font-weight:600;padding:2px 8px;border-radius:3px;background:var(--zone);color:var(--ink);margin-right:6px}.u .tag.wait{background:#1240e0;color:#fff}.u .tag.off{background:light-dark(#a01515,#ff9c9c);color:light-dark(#fff,#000)}
-.u .do{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}.u .tag{font-style:normal}.u .lim{white-space:nowrap;display:flex;align-items:center;gap:8px;font-size:14px}.u .lim input{width:84px}
+.u .do{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}.u .tag{font-style:normal}
 .linkbox{background:var(--bg);border:2px solid var(--link);padding:16px 20px;display:grid;gap:10px;border-radius:4px}.linkbox input{font-size:14px}
+.lims{justify-items:start}.pair{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;font-size:14px}.pair input[type=number]{width:100px}.pair label{display:flex;align-items:center;gap:8px;font-size:14px;min-height:44px}.pair [type=checkbox]{width:22px;min-height:22px;accent-color:var(--blue)}
 .loglist{list-style:none;margin:0;padding:16px 20px;background:var(--bg);font-size:14px;display:grid;gap:6px}.loglist time{color:var(--soft);margin-right:12px}
 @media(max-width:760px){.adm .new,.u{grid-template-columns:minmax(0,1fr)}.u .do{justify-content:flex-start}}

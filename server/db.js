@@ -25,12 +25,16 @@ export function openDb(dir) {
     CREATE TABLE IF NOT EXISTS tries (key TEXT PRIMARY KEY, n INTEGER NOT NULL, until INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS usage (
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, day TEXT NOT NULL, calls INTEGER NOT NULL, PRIMARY KEY (user_id, day)) STRICT;
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS log (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, who TEXT NOT NULL, what TEXT NOT NULL) STRICT;
   `);
   const cache = new Map(), q = sql => cache.get(sql) ?? cache.set(sql, db.prepare(sql)).get(sql);
+  const tx = f => { db.exec('BEGIN IMMEDIATE'); try { const r = f(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } };
+  // Einmalige Umstellung: Admins haben kein Tageslimit mehr (-1). In einer Transaktion, weil unter Plesk mehrere Prozesse starten.
+  tx(() => { if (db.prepare('PRAGMA user_version').get().user_version < 1) { db.exec("UPDATE users SET ai_limit = -1 WHERE role = 'admin'"); db.exec('PRAGMA user_version = 1'); } });
   return {
     get: (sql, ...a) => q(sql).get(...a), all: (sql, ...a) => q(sql).all(...a), run: (sql, ...a) => q(sql).run(...a),
-    tx(f) { db.exec('BEGIN IMMEDIATE'); try { const r = f(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } },
+    tx,
     close: () => db.close()
   };
 }

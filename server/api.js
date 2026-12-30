@@ -42,7 +42,7 @@ export function makeApi({ db, now, bad, body, saveDoc, aiFor }) {
   const app = (me, id) => { const a = apps(me).find(a => a.id === id); if (!a) throw bad(404, 'Diese Bewerbung gibt es nicht.'); return a; };
 
   return {
-    'GET /api/v1/me': (req, res, me) => ({ email: me.email, name: me.name, used: me.used(), limit: me.ai_limit }),
+    'GET /api/v1/me': (req, res, me) => ({ email: me.email, name: me.name, used: me.used(), limit: me.ai_limit < 0 ? null : me.ai_limit }),
 
     'GET /api/v1/profiles'(req, res, me) { const all = rows(me), act = activeId(me, all); return { profiles: all.map(r => { const p = JSON.parse(r.json); return { id: r.id, label: p.label || '', name: p.name || '', headline: p.headline || '', active: r.id === act, updated: r.updated }; }) }; },
     async 'POST /api/v1/profiles'(req, res, me) {
@@ -55,7 +55,7 @@ export function makeApi({ db, now, bad, body, saveDoc, aiFor }) {
     },
     'DELETE /api/v1/profiles/:id'(req, res, me, id) { profile(me, id); db.run('DELETE FROM docs WHERE user_id = ? AND id = ?', me.id, id); return { ok: true }; },
 
-    'GET /api/v1/applications': (req, res, me) => ({ applications: apps(me).map(a => ({ id: a.id, title: a.job?.title || '', company: a.job?.company || '', link: a.link || '', profile: a.profile || 'profile', created: a.created, updated: a.updated })) }),
+    'GET /api/v1/applications': (req, res, me) => ({ applications: apps(me).map(a => ({ id: a.id, title: a.job?.title || '', company: a.job?.company || '', link: a.link || '', profile: a.profile || 'profile', status: a.status || 'entwurf', applied: a.applied || '', note: a.note || '', created: a.created, updated: a.updated })) }),
     'GET /api/v1/applications/:id': (req, res, me, id) => app(me, id),
     'DELETE /api/v1/applications/:id'(req, res, me, id) { app(me, id); db.run('DELETE FROM docs WHERE user_id = ? AND id = ?', me.id, id); return { ok: true }; },
     async 'POST /api/v1/applications'(req, res, me) {

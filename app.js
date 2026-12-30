@@ -1,12 +1,14 @@
 {
 const $ = id => document.getElementById(id);
-const { S, Arr, lines, KINDS, emptyProfile, fixDesign } = Generate;
+const { S, Arr, lines, KINDS, emptyProfile, fixDesign, cleanUrl, readLinks } = Generate;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const clone = o => JSON.parse(JSON.stringify(o));
 const COLORS = [['#1d3f8f', 'Blau'], ['#0b5d63', 'Petrol'], ['#7a1f3d', 'Bordeaux'], ['#2b2f38', 'Anthrazit'], ['#14663a', 'Tannengrün'], ['#a13d00', 'Kupfer']];
 const PRESETS = ['Kürzer', 'Persönlicher', 'Sachlicher', 'Selbstbewusster'];
 const FIELDS = [['name', 'Name'], ['headline', 'Beruf oder Kurzprofil'], ['street', 'Straße und Hausnummer'], ['city', 'PLZ und Ort'], ['phone', 'Telefon'], ['email', 'E-Mail'], ['web', 'Website oder LinkedIn'], ['birth', 'Geburtsdatum (freiwillig)'], ['start', 'Frühester Eintritt'], ['salary', 'Gehaltswunsch']];
 const MORE = [['skills', 'Kenntnisse (eine pro Zeile)', 5], ['languages', 'Sprachen (eine pro Zeile)', 3], ['interests', 'Interessen', 2], ['notes', 'Was sonst wichtig ist (z. B. Wechselgrund, Erfolge)', 3]];
+
+const STATUS = { entwurf: 'Entwurf', beworben: 'Beworben', gespraech: 'Gespräch', zusage: 'Zusage', absage: 'Absage' };
 
 const demo = { id: 'demo', created: 0, link: '', job: { title: 'Projektkoordination Ausstellungen', company: 'Museum am Hafen', lang: 'de' }, fit: [
   { req: 'Erfahrung in der Projektplanung', status: 'ja', why: 'Sechs Jahre Koordination von Ausstellungen' }, { req: 'Sicheres Englisch', status: 'ja', why: 'Englisch C1' }, { req: 'Erfahrung mit Förderanträgen', status: 'teils', why: 'Zuarbeit, noch kein eigener Antrag' }],
@@ -46,8 +48,8 @@ const store = {
   put(id, val, wait = 700) { clearTimeout(this.timers[id]); this.timers[id] = setTimeout(() => this.write(id, clone(val)), wait); },
   write(id, val) {
     return this.chain = this.chain.then(async () => {
-      try { if (this.col) await (val ? this.db.doc(this.col + '/' + id).set(val) : this.db.doc(this.col + '/' + id).delete()); else val ? localStorage['bw:' + id] = JSON.stringify(val) : localStorage.removeItem('bw:' + id); }
-      catch { say('Speichern hat nicht geklappt. Lade deine Dokumente zur Sicherheit herunter.'); }
+      try { if (this.col) await (val ? this.db.doc(this.col + '/' + id).set(val) : this.db.doc(this.col + '/' + id).delete()); else val ? localStorage['bw:' + id] = JSON.stringify(val) : localStorage.removeItem('bw:' + id); return true; }
+      catch { say('Speichern hat nicht geklappt. Lade deine Dokumente zur Sicherheit herunter.'); return false; }
     });
   },
   del(id) { clearTimeout(this.timers[id]); this.write(id, null); }
@@ -65,11 +67,13 @@ const { create, facts, RULES, langRule } = Generate(ask, { server: !!window.clau
 /* ---------- Dokumente zeichnen ---------- */
 const KS = ['cover', 'letter', 'cv'], myPhoto = () => isDemo() ? '' : profileOf(A).photo;
 function drawSheet() { const s = $('sheet'); s.className = Tpl.cls(A, tab, 'live'); Tpl.style(s, A); s.innerHTML = Tpl.html(A, tab, { photo: myPhoto() }); Tpl.fitWords(s); }
+const aName = a => [a.job.company, a.job.title].filter(Boolean).join(': ') || 'Bewerbung';
+function drawApps() { $('apps').innerHTML = (isDemo() ? '<option value="demo">Beispiel</option>' : '') + apps.map(a => `<option value="${esc(a.id)}">${esc(aName(a))}</option>`).join(''); $('apps').value = A.id; $('status').value = A.status || 'entwurf'; $('status').disabled = isDemo(); }
 function render() {
   drawSheet();
   document.querySelectorAll('[data-tab]').forEach(b => { b.setAttribute('aria-selected', b.dataset.tab === tab); b.tabIndex = b.dataset.tab === tab ? 0 : -1; });
   $('demoNote').hidden = !isDemo(); $('del').hidden = isDemo();
-  $('apps').innerHTML = (isDemo() ? '<option value="demo">Beispiel</option>' : '') + apps.map(a => `<option value="${esc(a.id)}">${esc([a.job.company, a.job.title].filter(Boolean).join(': ') || 'Bewerbung')}</option>`).join(''); $('apps').value = A.id;
+  drawApps();
   $('jobInfo').textContent = [A.job.title, A.job.company, A.job.location].filter(Boolean).join(', ') + (A.job.confidence === 'likely' ? '. Nicht sicher dieselbe Anzeige: bitte vergleichen oder oben den Anzeigentext einfügen.' : '');
   $('src').innerHTML = [A.link, ...Arr(A.job.sources)].filter((u, i, x) => /^https?:\/\//.test(u) && x.indexOf(u) === i).slice(0, 4).map(u => { let h = u; try { h = new URL(u).hostname.replace('www.', ''); } catch {} return `<a href="${esc(u)}" target="_blank" rel="noopener">${u === A.link ? 'Anzeige öffnen' : 'Quelle'}: ${esc(h)}</a>`; }).join('');
   $('colors').innerHTML = `<button type="button" data-c="" aria-pressed="${!A.design.color}" class="orig">Original</button>` + COLORS.map(([c, n]) => `<button type="button" data-c="${c}" aria-label="${n}" title="${n}" aria-pressed="${c === A.design.color}" style="background:${c}"></button>`).join('');
@@ -135,7 +139,8 @@ $('colors').onclick = e => { const c = e.target.dataset.c; if (c != null) { mark
 $('gallery').onclick = e => { const b = e.target.closest('button'); if (b && b.dataset.t !== A.design.tpl) { mark(); A.design.tpl = b.dataset.t; picked = b.dataset.t; render(); save(); [...$('gallery').children].forEach(x => x.setAttribute('aria-pressed', x === b)); } };
 $('showPhoto').onchange = e => { mark(); A.design.photo = e.target.checked; render(); save(); if (e.target.checked && !myPhoto() && !isDemo()) toast('Noch kein Foto im Profil. Du kannst es unter „Mein Profil“ hinzufügen.'); };
 $('apps').onchange = e => { const a = apps.find(x => x.id === e.target.value); if (a) show(a); };
-$('del').onclick = () => { const a = A, i = apps.indexOf(a); if (i < 0) return; apps.splice(i, 1); store.del(a.id); show(apps[0] || clone(demo)); toast('Bewerbung gelöscht', () => { apps.splice(i, 0, a); store.put(a.id, a, 0); show(a); }); };
+function remove(a, after = () => {}) { const i = apps.indexOf(a); if (i < 0) return; const seen = A === a; apps.splice(i, 1); store.del(a.id); seen ? show(apps[0] || clone(demo)) : drawApps(); after(); toast('Bewerbung gelöscht', () => { apps.splice(i, 0, a); store.put(a.id, a, 0); seen ? show(a) : drawApps(); after(); }); }
+$('del').onclick = () => remove(A);
 $('copyLetter').onclick = async () => { const l = A.docs.letter; try { await navigator.clipboard.writeText([l.subject, l.salutation, l.body, l.closing + '\n' + l.name].join('\n\n')); toast('Anschreiben kopiert'); } catch { toast('Kopieren ist hier gesperrt. Markiere den Text und kopiere ihn von Hand.'); } };
 
 const steps = (list, on) => $('steps').innerHTML = list.map((t, i) => `<li class="${i < on ? 'ok' : i === on ? 'on' : ''}">${t}</li>`).join('');
@@ -157,7 +162,7 @@ async function generate() {
       if (!sample) sample = await window.claude?.use('sample'); limits ??= await sample?.limits().catch(() => null);
       if (sample && !limits?.webSearch) return pasteMode(true, 'Links lassen sich in dieser Ansicht nicht auslesen. Kopiere den Anzeigentext hier hinein, dann geht es weiter.');
     }
-    const a = await create({ p, profile: active, link, text, design: apps[0]?.design, signal: sig, onWrite: () => steps(list, 1) }), j = a.job; apps.unshift(a); store.put(a.id, a, 0); tab = 'letter'; show(a); $('link').value = ''; pasteMode(false);
+    const a = await create({ p, profile: active, link, text, design: apps[0]?.design, signal: sig, onWrite: () => steps(list, 1) }), j = a.job; apps.unshift(a); store.put(a.id, a, 0); tab = 'letter'; show(a); batchDone(a); $('link').value = ''; pasteMode(false);
     say(j.confidence === 'likely' ? `Fertig, aber bitte prüfen: Gefunden wurde „${j.title}“ bei ${j.company || 'unbekannt'}. Ist das eine andere Stelle, füge den Anzeigentext ein.` : `Fertig: ${[j.title, j.company].filter(Boolean).join(', ')}. Lies alles einmal durch, bevor du es abschickst.`);
   } catch (e) {
     if (e?.code === 'no_job') pasteMode(true, e.message + (text ? ' Kopiere bitte den ganzen Text der Anzeige.' : ' Kopiere ihren Text hier hinein und klick noch einmal auf „Bewerbung erstellen“.'));
@@ -166,6 +171,93 @@ async function generate() {
   finally { busy(false); }
 }
 $('go').onsubmit = e => { e.preventDefault(); if (!ctl) generate(); };
+
+/* ---------- Historie ---------- */
+const hist = $('hist'), options = o => Object.entries(o).map(([k, l]) => `<option value="${k}">${l}</option>`).join('');
+const isoDay = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
+$('status').innerHTML = options(STATUS); $('hStatus').innerHTML = '<option value="">Alle</option>' + options(STATUS);
+// Beim Wechsel auf „Beworben“ steht das heutige Datum gleich dabei.
+function setStatus(a, v) { a.status = v; if (v !== 'entwurf') a.applied ||= isoDay(); store.put(a.id, a); }
+$('status').onchange = e => { if (!isDemo()) setStatus(A, e.target.value); };
+function found() { const q = $('hFind').value.trim().toLowerCase(), s = $('hStatus').value; return apps.filter(a => (!s || (a.status || 'entwurf') === s) && (!q || [aName(a), a.job.location, a.note, a.link].join(' ').toLowerCase().includes(q))); }
+function drawHist() {
+  const l = found(); $('hCount').textContent = !apps.length ? 'Noch keine Bewerbungen.' : l.length === apps.length ? `${l.length} ${l.length === 1 ? 'Bewerbung' : 'Bewerbungen'}` : `${l.length} von ${apps.length} Bewerbungen`; $('hCsv').disabled = !l.length;
+  $('hList').innerHTML = l.map(a => { const i = esc(a.id); return `<li data-id="${i}"><div><b>${esc(aName(a))}</b><small>${esc([a.job.location, 'erstellt am ' + new Date(a.created).toLocaleDateString('de-DE')].filter(Boolean).join(', '))}</small></div>
+    <div class="do"><button type="button" data-do="open">Öffnen</button>${/^https?:\/\//.test(a.link) ? `<a href="${esc(a.link)}" target="_blank" rel="noopener">Anzeige</a>` : ''}<button type="button" data-do="del" class="quiet">Löschen</button></div>
+    <div class="meta"><label>Stand<select data-f="status">${Object.entries(STATUS).map(([k, t]) => `<option value="${k}" ${k === (a.status || 'entwurf') ? 'selected' : ''}>${t}</option>`).join('')}</select></label><label>Beworben am<input type="date" data-f="applied" value="${esc(a.applied || '')}"></label><label>Notiz<input data-f="note" maxlength="500" value="${esc(a.note || '')}"></label></div></li>`; }).join('');
+}
+const ofRow = e => apps.find(a => a.id === e.target.closest('li')?.dataset.id);
+$('openHist').onclick = () => { drawHist(); hist.showModal(); }; $('hClose').onclick = () => hist.close(); hist.addEventListener('close', drawApps);
+$('hFind').oninput = $('hStatus').onchange = drawHist;
+$('hList').addEventListener('input', e => { const a = ofRow(e), f = e.target.dataset.f; if (!a || !f) return; if (f === 'status') { setStatus(a, e.target.value); e.target.closest('li').querySelector('[data-f=applied]').value = a.applied || ''; } else { a[f] = e.target.value; store.put(a.id, a); } });
+$('hList').addEventListener('click', e => { const a = ofRow(e), d = e.target.dataset.do; if (!a) return; if (d === 'open') { hist.close(); show(a); } else if (d === 'del') { hist.close(); remove(a); } });
+// Zellen, die mit = + - @ beginnen, würde Excel als Formel ausführen.
+const cell = v => '"' + S(v).replace(/^(?=[=+\-@\t\r])/, "'").replace(/"/g, '""') + '"';
+$('hCsv').onclick = e => dl(e.target, () => new Blob(['\uFEFF' + [['Firma', 'Stelle', 'Ort', 'Stand', 'Erstellt', 'Beworben am', 'Notiz', 'Link'], ...found().map(a => [a.job.company, a.job.title, a.job.location, STATUS[a.status || 'entwurf'], new Date(a.created).toLocaleDateString('de-DE'), a.applied, a.note, a.link])].map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }), 'Bewerbungen.csv');
+
+/* ---------- Stapel aus einer CSV-Datei ---------- */
+// B wird gespeichert, damit ein Stapel nach dem Schließen weitergehen kann. state je Link: offen, fertig, pruefen, fehler.
+const bdlg = $('batch'), BSTATE = { offen: 'wartet', fertig: 'fertig', pruefen: 'bitte prüfen', fehler: 'nicht erstellt' }, MAXBATCH = 500;
+let B = { items: [], profile: '' }, bctl = null, bNow = null;
+const saveB = () => B.items.length ? store.put('batch', B, 0) : store.del('batch'), host = u => { try { return new URL(u).hostname.replace('www.', ''); } catch { return u; } };
+const num = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+function drawBatch() {
+  const n = s => B.items.filter(i => i.state === s).length, open = n('offen'), all = B.items.length, done = all - open;
+  $('openBatch').textContent = bctl ? `Stapel läuft: ${done} von ${all} erledigt` : open ? `Stapel fortsetzen: noch ${open} offen` : 'Mehrere Stellen aus einer CSV-Datei';
+  $('bUse').hidden = profiles.length < 2; $('bProfile').innerHTML = profiles.map(p => `<option value="${esc(p.id)}">${esc(pLabel(p.data))}</option>`).join(''); $('bProfile').value = profiles.some(p => p.id === B.profile) ? B.profile : active; $('bProfile').disabled = !!bctl;
+  $('bCount').textContent = all ? `${done} von ${all} erledigt${n('pruefen') ? `, ${n('pruefen')} bitte prüfen` : ''}${n('fehler') ? `, ${n('fehler')} nicht erstellt` : ''}.${open ? ` Für den Rest braucht es etwa ${open * 3} Claude-Anfragen.` : ''}` : '';
+  $('bFoot').hidden = !all; $('bGo').hidden = !bctl && !open; $('bGo').textContent = bctl ? 'Anhalten' : done ? 'Fortsetzen' : `${num(open, 'Bewerbung', 'Bewerbungen')} erstellen`; $('bRetry').hidden = !!bctl || !n('fehler'); $('bClear').hidden = !!bctl; $('bFile').disabled = !!bctl; $('bPick').hidden = !!bctl;
+  $('bList').innerHTML = B.items.map((it, i) => { const a = apps.find(a => a.id === it.app), run = it === bNow; return `<li><div><b>${esc(a ? aName(a) : host(it.link))}</b><small>${esc(it.msg || it.link)}</small></div><div class="do"><span class="tag ${it.state}">${run ? 'wird erstellt …' : BSTATE[it.state]}</span>${a ? `<button type="button" data-open="${i}">Öffnen</button>` : it.state === 'fehler' ? `<button type="button" data-text="${i}">Text einfügen</button>` : ''}<a href="${esc(it.link)}" target="_blank" rel="noopener">Anzeige</a>${run ? '' : `<button type="button" data-drop="${i}" class="quiet">Entfernen</button>`}</div></li>`; }).join('');
+}
+const bSay = t => { $('bMsg').textContent = t; };
+// Von Hand nachgeholte Stellen im Stapel abhaken.
+function batchDone(a) { const same = u => { try { return cleanUrl(u); } catch { return ''; } }, it = a.link && B.items.find(i => i !== bNow && i.state !== 'fertig' && i.state !== 'pruefen' && same(i.link) === same(a.link)); if (it) { Object.assign(it, { state: 'fertig', msg: '', app: a.id }); saveB(); } drawBatch(); }
+$('openBatch').onclick = () => { bSay(''); drawBatch(); bdlg.showModal(); }; $('bClose').onclick = () => bdlg.close();
+$('bProfile').onchange = e => { B.profile = e.target.value; if (B.items.length) saveB(); };
+$('bFile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f || bctl) return; if (f.size > 2e6) return bSay('Die Datei ist zu groß. Teile sie auf.');
+  let t; const buf = await f.arrayBuffer(); try { t = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { t = new TextDecoder('windows-1252').decode(buf); } // Excel speichert oft so
+  const r = readLinks(t, [...apps.map(a => a.link), ...B.items.map(i => i.link)]), room = Math.max(0, MAXBATCH - B.items.length), over = Math.max(0, r.links.length - room), take = r.links.slice(0, room);
+  B.items.push(...take.map(link => ({ link, state: 'offen' }))); if (take.length) saveB(); drawBatch();
+  bSay([take.length ? `${num(take.length, 'Link', 'Links')} übernommen.` : 'In der Datei war kein neuer Link.', r.double && `${num(r.double, 'Link war', 'Links waren')} doppelt oder schon in der Historie.`, r.bad && `${num(r.bad, 'Zeile', 'Zeilen')} ohne gültigen Link übersprungen.`, over && `${over} über der Grenze von ${MAXBATCH} weggelassen.`].filter(Boolean).join(' '));
+};
+$('bList').onclick = e => {
+  const d = e.target.dataset, it = B.items[d.open ?? d.text ?? d.drop]; if (!it) return;
+  if (d.open) { const a = apps.find(a => a.id === it.app); if (a) { bdlg.close(); show(a); } }
+  else if (d.text) { bdlg.close(); $('link').value = it.link; pasteMode(true, 'Öffne die Anzeige, kopiere ihren Text hier hinein und klick auf „Bewerbung erstellen“.'); }
+  else if (it !== bNow) { B.items.splice(+d.drop, 1); saveB(); drawBatch(); }
+};
+$('bClear').onclick = () => { const old = B; B = { items: [], profile: old.profile }; saveB(); drawBatch(); bSay('Liste geleert. Fertige Bewerbungen bleiben in der Historie.'); };
+$('bRetry').onclick = () => { for (const i of B.items) if (i.state === 'fehler') { i.state = 'offen'; i.msg = ''; } runBatch(); };
+$('bGo').onclick = () => bctl ? bctl.abort() : runBatch();
+async function runBatch() {
+  if (bctl) return; const pid = $('bProfile').value || active, prof = profiles.find(p => p.id === pid)?.data;
+  if (!prof?.name || !prof.stations.length && !prof.skills) return bSay('Fülle zuerst dein Profil aus, dann kann es losgehen.');
+  const me = bctl = new AbortController(), p = clone(prof); B.profile = pid; let row = 0, end = ''; bSay(''); drawBatch(); saveB();
+  try {
+    sample ??= await window.claude?.use('sample');
+    while (!me.signal.aborted) {
+      const it = B.items.find(i => i.state === 'offen'); if (!it) break;
+      const lim = await sample?.limits(); if (sample && !lim?.webSearch) { end = 'Links lassen sich in dieser Ansicht nicht auslesen.'; break; }
+      if (lim?.left != null && lim.left < 3) { end = 'Angehalten: Das Tageslimit reicht für keine weitere Bewerbung. Morgen kannst du hier fortsetzen.'; break; }
+      if (me.signal.aborted) break;
+      bNow = it; drawBatch(); const one = new AbortController(), stop = () => one.abort(); me.signal.addEventListener('abort', stop);
+      try {
+        const a = await create({ p, profile: pid, link: it.link, design: apps[0]?.design, signal: one.signal }); apps.unshift(a);
+        Object.assign(it, a.job.confidence === 'likely' ? { state: 'pruefen', msg: 'Nicht sicher dieselbe Anzeige. Bitte vergleichen.' } : { state: 'fertig', msg: '' }, { app: a.id }); row = 0;
+        const ok = await store.write(a.id, clone(a)); isDemo() ? show(a) : drawApps();
+        if (!ok) { end = 'Angehalten: Die letzte Bewerbung ließ sich nicht speichern. Öffne sie und lade sie herunter.'; break; }
+      } catch (e) {
+        one.abort(); if (me.signal.aborted || e?.code === 'cancelled') break;
+        if (['limit', 'offline', 'session', 'rate_limited', 'not_granted', 'sampling_disabled', 'session_expired'].includes(e?.code)) { end = 'Angehalten: ' + errText(e); break; }
+        Object.assign(it, { state: 'fehler', msg: errText(e) });
+        // Dreimal hintereinander ein Fehler, der nicht an der Anzeige liegt: nicht weiter Anfragen verbrauchen.
+        if (e?.code === 'no_job') row = 0; else if (++row >= 3) { end = 'Angehalten nach drei Fehlern hintereinander. Zuletzt: ' + errText(e); break; }
+      } finally { me.signal.removeEventListener('abort', stop); bNow = null; saveB(); drawBatch(); }
+    }
+  } catch (e) { end = 'Angehalten: ' + errText(e); }
+  const stopped = me.signal.aborted; bctl = bNow = null; drawBatch(); const t = end || (stopped ? 'Angehalten. Mit „Fortsetzen“ geht es weiter.' : 'Der Stapel ist fertig. Lies jede Bewerbung durch, bevor du sie abschickst.'); bSay(t); if (!bdlg.open) say(t);
+}
 
 /* ---------- Umschreiben ---------- */
 $('presets').innerHTML = PRESETS.map(p => `<button type="button">${p}</button>`).join('');
@@ -286,7 +378,7 @@ function use(id) {
   const p = profiles.find(p => p.id === id) || profiles[0]; if (!p) return;
   if (p.id !== active) store.put('settings', { active: p.id }, 0); active = p.id; P = p.data; drawUse();
 }
-function drawUse() { $('useBox').hidden = profiles.length < 2; $('useProfile').innerHTML = profiles.map(p => `<option value="${esc(p.id)}">${esc(pLabel(p.data))}</option>`).join(''); $('useProfile').value = active; }
+function drawUse() { $('useBox').hidden = profiles.length < 2; $('useProfile').innerHTML = profiles.map(p => `<option value="${esc(p.id)}">${esc(pLabel(p.data))}</option>`).join(''); $('useProfile').value = active; drawBatch(); }
 $('useProfile').onchange = e => use(e.target.value);
 
 /* ---------- Start ---------- */
@@ -295,8 +387,8 @@ async function start(h) {
   h = h || {}; if (h.link) $('link').value = h.link; if (h.text) { pasteMode(true); $('jobText').value = h.text; } if (KS.includes(h.tab)) tab = h.tab;
   $('start').disabled = true;
   let saved; try { saved = await store.open(); } catch { return say('Deine Daten konnten nicht geladen werden. Lade die Seite neu.'); }
-  for (const [id, v] of saved) { if (/^profile(-|$)/.test(id)) profiles.push({ id, data: { ...emptyProfile(), ...v } }); else if (id === 'settings') active = S(v.active); else if (v.docs) apps.push({ ...v, id, design: fixDesign(v.design) }); }
-  profiles.sort((a, b) => a.id < b.id ? -1 : 1); const p = profiles.find(p => p.id === active) || profiles[0]; active = p?.id || 'profile'; if (p) P = p.data; drawUse();
+  for (const [id, v] of saved) { if (/^profile(-|$)/.test(id)) profiles.push({ id, data: { ...emptyProfile(), ...v } }); else if (id === 'settings') active = S(v.active); else if (id === 'batch') B = { items: Arr(v.items).filter(i => /^https?:/.test(i?.link) && BSTATE[i.state]), profile: S(v.profile) }; else if (v.docs) apps.push({ ...v, id, design: fixDesign(v.design) }); }
+  profiles.sort((a, b) => a.id < b.id ? -1 : 1); const p = profiles.find(p => p.id === active) || profiles[0]; active = p?.id || 'profile'; if (p) P = p.data; drawUse(); drawBatch();
   apps.sort((a, b) => b.created - a.created); $('start').disabled = false; show(apps.find(a => a.id === h.id) || apps[0] || A);
   if (h.draft) { openProfile(h.draft); waitProfile = !!h.wait; }
   if (store.local && window.claude) say('Dein Konto-Speicher ist gerade nicht erreichbar. Neues wird nur in diesem Browser gespeichert.');

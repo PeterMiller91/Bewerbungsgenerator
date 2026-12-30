@@ -16,13 +16,13 @@ Alternativ `X-Api-Key: bw_…`. Den Schlüssel nur auf Servern verwenden, nicht 
 
 | Weg | Wirkung |
 | --- | --- |
-| `GET /me` | Konto, heute verbrauchte Claude-Anfragen, Tageslimit |
+| `GET /me` | Konto, heute verbrauchte Claude-Anfragen, Tageslimit (`null` = unbegrenzt) |
 | `GET /profiles` | Liste der Profile |
 | `POST /profiles` | Profil anlegen (201), höchstens 20 |
 | `GET /profiles/{id}` | Profil mit allen Feldern |
 | `PATCH /profiles/{id}` | Nur die geschickten Felder ändern. `stations` wird als Ganzes ersetzt |
 | `DELETE /profiles/{id}` | Profil löschen |
-| `GET /applications` | Liste der Bewerbungen, neueste zuerst |
+| `GET /applications` | Liste der Bewerbungen, neueste zuerst, mit `status` (`entwurf`, `beworben`, `gespraech`, `zusage`, `absage`), `applied` und `note` |
 | `POST /applications` | Bewerbung schreiben lassen |
 | `GET /applications/{id}` | Bewerbung mit allen Texten |
 | `DELETE /applications/{id}` | Bewerbung löschen |

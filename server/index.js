@@ -9,7 +9,7 @@ import { makeAi } from './ai.js';
 import { makeApi } from './api.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url)), WEB = join(ROOT, 'server/web'), DAY = 864e5;
-const IDLE = 7 * DAY, MAXAGE = 30 * DAY, LINK = DAY, MB = 1024 * 1024;
+const IDLE = 7 * DAY, MAXAGE = 30 * DAY, LINK = DAY, MB = 1024 * 1024, MAXLIMIT = 100000;
 const bad = (status, m) => Object.assign(Error(m), { status, shown: true });
 
 /* Nur diese Dateien werden ausgeliefert. */
@@ -33,6 +33,12 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
   const html = { app: appPage(), login: page('login.html'), admin: page('admin.html') };
   const now = () => Date.now(), today = () => new Date().toISOString().slice(0, 10);
   const note = (who, what) => db.run('INSERT INTO log (at, who, what) VALUES (?, ?, ?)', now(), who, what);
+
+  // Limits: null heißt nach außen unbegrenzt, in der Datenbank steht dafür -1. Was in der Verwaltung gespeichert ist, geht vor .env.
+  const shown = n => n < 0 ? null : n, setting = (key, fallback) => db.get('SELECT value FROM settings WHERE key = ?', key)?.value ?? fallback;
+  const userLimit = () => setting('user_limit', defaultLimit), appLimit = () => setting('app_limit', totalLimit);
+  const limitOf = v => { if (v === null) return -1; if (!Number.isInteger(v) || v < 0 || v > MAXLIMIT) throw bad(400, `Das Limit muss zwischen 0 und ${MAXLIMIT} liegen oder unbegrenzt sein.`); return v; };
+  const inWords = n => n < 0 ? 'unbegrenzt' : n;
 
   const noAdmin = () => !db.get("SELECT 1 FROM users WHERE role = 'admin'");
   // Der Code liegt als Datei im Datenordner: Unter Plesk laufen mehrere Prozesse, und alle müssen denselben kennen.
@@ -74,32 +80,36 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
   const mail = v => { v = typeof v === 'string' ? v.trim().toLowerCase() : ''; if (v.length > 200 || !/^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/.test(v)) throw bad(400, 'Diese E-Mail-Adresse stimmt nicht.'); return v; };
   const nameOf = v => { v = typeof v === 'string' ? v.replace(/[\p{C}]/gu, '').trim() : ''; if (!v || v.length > 100) throw bad(400, 'Gib einen Namen ein.'); return v; };
   const goodPw = (pw, email) => { const p = passwordProblem(pw, email); if (p) throw bad(400, p); return pw; };
-  const addUser = (email, name, hash, role, status) => { const id = randomUUID(); db.run('INSERT INTO users (id, email, name, hash, role, status, ai_limit, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', id, email, name, hash, role, status, defaultLimit, now()); return id; };
+  const addUser = (email, name, hash, role, status) => { const id = randomUUID(); db.run('INSERT INTO users (id, email, name, hash, role, status, ai_limit, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', id, email, name, hash, role, status, role === 'admin' ? -1 : userLimit(), now()); return id; };
   const kick = (id, keep = '') => db.run('DELETE FROM sessions WHERE user_id = ? AND hash <> ?', id, keep);
   function newLink(id) { const t = token(); db.run('INSERT OR REPLACE INTO links (hash, user_id, expires) VALUES (?, ?, ?)', sha(t), id, now() + LINK); return `${origin}/login#code=${t}`; }
   async function confirm(me, pw) { rate.hit('pw:' + me.id, 8, 15); if (!await checkPassword(String(pw ?? '').slice(0, 200), db.get('SELECT hash FROM users WHERE id = ?', me.id)?.hash)) throw bad(403, 'Das aktuelle Passwort stimmt nicht.'); rate.clear('pw:' + me.id); }
 
   function saveDoc(me, id, data) {
     const json = JSON.stringify(data), s = db.get('SELECT count(*) n, coalesce(sum(length(json)), 0) size FROM docs WHERE user_id = ? AND id <> ?', me.id, id);
-    if (s.n >= 500 || s.size + json.length > 60 * MB) throw bad(413, 'Dein Speicher ist voll. Lösche alte Bewerbungen.');
+    if (s.n >= 2000 || s.size + json.length > 60 * MB) throw bad(413, 'Dein Speicher ist voll. Lösche alte Bewerbungen.');
     if (!db.get("SELECT 1 FROM users WHERE id = ? AND status = 'active'", me.id)) throw bad(401, 'Dieses Konto ist nicht mehr freigeschaltet.');
     db.run('INSERT INTO docs (user_id, id, json, updated) VALUES (?, ?, ?, ?) ON CONFLICT (user_id, id) DO UPDATE SET json = excluded.json, updated = excluded.updated', me.id, id, json, now());
   }
 
   /* ---------- Claude-Anfragen ---------- */
   const used = id => db.get('SELECT calls FROM usage WHERE user_id = ? AND day = ?', id, today())?.calls ?? 0;
+  // Wie viele Anfragen heute noch gehen, null = unbegrenzt. Das Tageslimit der App teilen sich nur die Konten mit eigenem Limit.
+  function free(me) {
+    if (me.ai_limit < 0) return null; const own = me.ai_limit - used(me.id), all = appLimit();
+    return Math.max(0, all < 0 ? own : Math.min(own, all - db.get('SELECT coalesce(sum(g.calls), 0) n FROM usage g JOIN users u ON u.id = g.user_id WHERE g.day = ? AND u.ai_limit >= 0', today()).n));
+  }
   // Prüft, ob noch `need` Anfragen frei sind, und zählt jede, die `work` stellt.
   async function aiFor(req, res, me, need, work) {
-    if ((running.get(me.id) ?? 0) >= 3) throw bad(429, 'Es laufen schon Anfragen. Warte, bis sie fertig sind.');
-    if (used(me.id) + need > me.ai_limit) throw bad(429, 'Dein Tageslimit ist erreicht. Morgen geht es weiter.');
-    if (db.get('SELECT coalesce(sum(calls), 0) n FROM usage WHERE day = ?', today()).n + need > totalLimit) throw bad(429, 'Das Tageslimit der App ist erreicht. Morgen geht es weiter.');
+    if ((running.get(me.id) ?? 0) >= 5) throw bad(429, 'Es laufen schon Anfragen. Warte, bis sie fertig sind.');
+    const left = free(me); if (left !== null && left < need) throw bad(429, used(me.id) + need > me.ai_limit ? 'Dein Tageslimit ist erreicht. Morgen geht es weiter.' : 'Das Tageslimit der App ist erreicht. Morgen geht es weiter.');
     const counted = (...a) => { db.run('INSERT INTO usage (user_id, day, calls) VALUES (?, ?, 1) ON CONFLICT (user_id, day) DO UPDATE SET calls = calls + 1', me.id, today()); return ai(...a); };
     running.set(me.id, (running.get(me.id) ?? 0) + 1);
     const stop = new AbortController(); res.on('close', () => stop.abort());
     // Leerzeichen halten die Verbindung offen; davor stehendes Leerzeichen ist gültiges JSON.
     res.writeHead(200, { 'Content-Type': 'application/json', 'X-Accel-Buffering': 'no' }); res.write(' '); const beat = setInterval(() => res.write(' '), 10000);
     try { res.end(JSON.stringify(await work(counted, stop.signal))); }
-    catch (e) { if (!e.shown && !stop.signal.aborted) console.error(e); stop.abort(); if (!res.destroyed) res.end(JSON.stringify({ error: e.shown ? e.message : 'Das hat nicht geklappt. Versuch es noch einmal.' })); }
+    catch (e) { if (!e.shown && !stop.signal.aborted) console.error(e); stop.abort(); if (!res.destroyed) res.end(JSON.stringify({ error: e.shown ? e.message : 'Das hat nicht geklappt. Versuch es noch einmal.', ...(e.status === 429 ? { code: 'limit' } : {}) })); }
     finally { clearInterval(beat); const n = running.get(me.id) - 1; n > 0 ? running.set(me.id, n) : running.delete(me.id); }
   }
 
@@ -140,7 +150,7 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
 
   /* ---------- Angemeldet ---------- */
   const user = {
-    'GET /api/me': (req, res, me) => ({ id: me.id, email: me.email, name: me.name, admin: me.role === 'admin', used: used(me.id), limit: me.ai_limit }),
+    'GET /api/me': (req, res, me) => ({ id: me.id, email: me.email, name: me.name, admin: me.role === 'admin', used: used(me.id), limit: shown(me.ai_limit), left: free(me) }),
     'POST /api/logout'(req, res, me) { db.run('DELETE FROM sessions WHERE hash = ?', me.session); res.setHeader('Set-Cookie', cookie('', 0)); res.setHeader('Clear-Site-Data', '"cache", "storage"'); return { ok: true }; },
     'POST /api/logout-others'(req, res, me) { return { ended: Number(kick(me.id, me.session).changes) }; },
     async 'POST /api/password'(req, res, me) { const b = await body(req, 4096); await confirm(me, b.old); goodPw(b.password, me.email); const h = await hashPassword(b.password); db.run('UPDATE users SET hash = ? WHERE id = ?', h, me.id); db.run('DELETE FROM links WHERE user_id = ?', me.id); kick(me.id); signIn(req, res, me.id); note(me.email, 'Passwort geändert'); return { ok: true }; },
@@ -184,14 +194,19 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
   /* ---------- Verwaltung ---------- */
   const target = (me, id) => { if (id === me.id) throw bad(409, 'Dein eigenes Konto änderst du über „Konto“.'); const u = db.get('SELECT id, email, role, status FROM users WHERE id = ?', id); if (!u) throw bad(404, 'Dieses Konto gibt es nicht mehr.'); return u; };
   const admin = {
-    'GET /api/admin/users': (req, res, me) => ({ me: me.id, users: db.all(`SELECT u.id, u.email, u.name, u.role, u.status, u.ai_limit AS "limit", u.created, u.last_login AS login, u.hash <> '' AS ready, (SELECT count(*) FROM docs d WHERE d.user_id = u.id AND d.id NOT IN ('profile', 'settings') AND d.id NOT LIKE 'profile-%') AS apps, coalesce((SELECT calls FROM usage g WHERE g.user_id = u.id AND g.day = ?), 0) AS used FROM users u ORDER BY u.status = 'pending' DESC, u.name COLLATE NOCASE`, today()) }),
+    'GET /api/admin/users': (req, res, me) => ({ me: me.id, limits: { user: shown(userLimit()), app: shown(appLimit()) }, users: db.all(`SELECT u.id, u.email, u.name, u.role, u.status, u.ai_limit AS "limit", u.created, u.last_login AS login, u.hash <> '' AS ready, (SELECT count(*) FROM docs d WHERE d.user_id = u.id AND d.id NOT IN ('profile', 'settings', 'batch') AND d.id NOT LIKE 'profile-%') AS apps, coalesce((SELECT calls FROM usage g WHERE g.user_id = u.id AND g.day = ?), 0) AS used FROM users u ORDER BY u.status = 'pending' DESC, u.name COLLATE NOCASE`, today()).map(u => ({ ...u, limit: shown(u.limit) })) }),
     'GET /api/admin/log': () => ({ log: db.all('SELECT at, who, what FROM log ORDER BY id DESC LIMIT 60') }),
+    async 'PATCH /api/admin/limits'(req, res, me) {
+      const b = await body(req, 4096), put = (key, v, name) => { db.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value', key, v); note(me.email, `${name}: ${inWords(v)}`); };
+      const user = 'user' in b ? limitOf(b.user) : null, app = 'app' in b ? limitOf(b.app) : null;
+      db.tx(() => { if (user !== null) put('user_limit', user, 'Tageslimit für neue Konten'); if (app !== null) put('app_limit', app, 'Tageslimit der App'); }); return { ok: true };
+    },
     async 'POST /api/admin/users'(req, res, me) { const b = await body(req, 4096), email = mail(b.email), name = nameOf(b.name); if (db.get('SELECT 1 FROM users WHERE email = ?', email)) throw bad(409, 'Für diese Adresse gibt es schon ein Konto.'); const id = addUser(email, name, '', 'user', 'active'); note(me.email, `Konto angelegt: ${email}`); return { id, link: newLink(id) }; },
     async 'PATCH /api/admin/users/:id'(req, res, me, id) {
-      const b = await body(req, 4096), u = target(me, id);
+      const b = await body(req, 4096), own = id === me.id && Object.keys(b).join() === 'limit', u = own ? me : target(me, id); // beim eigenen Konto nur das Limit
       if ('status' in b) { if (!['active', 'blocked'].includes(b.status)) throw bad(400, 'Ungültiger Wert.'); db.run('UPDATE users SET status = ? WHERE id = ?', b.status, id); if (b.status !== 'active') { kick(id); db.run('DELETE FROM links WHERE user_id = ?', id); } note(me.email, `${b.status === 'active' ? (u.status === 'pending' ? 'Freigeschaltet' : 'Entsperrt') : 'Gesperrt'}: ${u.email}`); }
-      if ('role' in b) { if (!['user', 'admin'].includes(b.role)) throw bad(400, 'Ungültiger Wert.'); db.run('UPDATE users SET role = ? WHERE id = ?', b.role, id); kick(id); note(me.email, `${b.role === 'admin' ? 'Zum Admin ernannt' : 'Adminrechte entzogen'}: ${u.email}`); }
-      if ('limit' in b) { if (!Number.isInteger(b.limit) || b.limit < 0 || b.limit > 1000) throw bad(400, 'Das Limit muss zwischen 0 und 1000 liegen.'); db.run('UPDATE users SET ai_limit = ? WHERE id = ?', b.limit, id); note(me.email, `Tageslimit ${b.limit}: ${u.email}`); }
+      if ('role' in b) { if (!['user', 'admin'].includes(b.role)) throw bad(400, 'Ungültiger Wert.'); if (b.role !== u.role) db.run('UPDATE users SET role = ?, ai_limit = ? WHERE id = ?', b.role, b.role === 'admin' ? -1 : userLimit(), id); kick(id); note(me.email, `${b.role === 'admin' ? 'Zum Admin ernannt' : 'Adminrechte entzogen'}: ${u.email}`); }
+      if ('limit' in b) { const n = limitOf(b.limit); db.run('UPDATE users SET ai_limit = ? WHERE id = ?', n, id); note(me.email, `Tageslimit ${inWords(n)}: ${u.email}`); }
       return { ok: true };
     },
     'POST /api/admin/users/:id/link'(req, res, me, id) { const u = target(me, id); if (u.status !== 'active') throw bad(409, 'Schalte das Konto zuerst frei.'); note(me.email, `Passwort-Link erstellt: ${u.email}`); return { link: newLink(id) }; },
@@ -240,7 +255,7 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
   const server = http.createServer({ requestTimeout: 60000, headersTimeout: 15000 }, (req, res) => handle(req, res).catch(e => {
     if (!e.status) console.error(e); if (res.headersSent) return res.destroy();
     if (e.retry) res.setHeader('Retry-After', e.retry); if (!req.complete) res.setHeader('Connection', 'close');
-    send(res, e.status || 500, 'application/json', JSON.stringify({ error: e.status ? e.message : 'Da ist etwas schiefgegangen. Versuch es noch einmal.' }));
+    send(res, e.status || 500, 'application/json', JSON.stringify({ error: e.status ? e.message : 'Da ist etwas schiefgegangen. Versuch es noch einmal.', ...(e.status === 429 ? { code: 'limit' } : {}) }));
   }));
   return { server, db, setupCode: setup, close: () => new Promise(r => { clearInterval(timer); rate.stop(); server.closeAllConnections(); server.close(() => { db.close(); r(); }); }) };
 }
