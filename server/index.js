@@ -1,11 +1,12 @@
 import http from 'node:http';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 import { openDb } from './db.js';
 import { token, sha, hashPassword, checkPassword, passwordProblem, limiter } from './security.js';
 import { makeAi } from './ai.js';
+import { makeApi } from './api.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url)), WEB = join(ROOT, 'server/web'), DAY = 864e5;
 const IDLE = 7 * DAY, MAXAGE = 30 * DAY, LINK = DAY, MB = 1024 * 1024;
@@ -15,7 +16,7 @@ const bad = (status, m) => Object.assign(Error(m), { status, shown: true });
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.ttf': 'font/ttf', '.txt': 'text/plain; charset=utf-8' };
 function loadFiles() {
   const f = new Map(), add = (url, path, open) => { const body = readFileSync(path); f.set(url, { body, type: TYPES[extname(path)], etag: `"${createHash('sha256').update(body).digest('base64url').slice(0, 22)}"`, open }); };
-  for (const n of ['app.js', 'export.js', 'templates.js', 'style.css', 'doc.css']) add('/' + n, join(ROOT, n), true);
+  for (const n of ['app.js', 'generate.js', 'export.js', 'templates.js', 'style.css', 'doc.css']) add('/' + n, join(ROOT, n), true);
   for (const n of readdirSync(join(ROOT, 'fonts'))) add('/fonts/' + n, join(ROOT, 'fonts', n), true);
   for (const n of ['server.css', 'login.js', 'platform.js', 'admin.js']) add('/' + n, join(WEB, n), true);
   for (const p of ['jspdf/dist/jspdf.umd.min.js', 'docx/build/index.umd.js', 'mammoth/mammoth.browser.min.js', 'pdfjs-dist/build/pdf.min.js', 'pdfjs-dist/build/pdf.worker.min.js']) add('/vendor/' + p.split('/').pop(), join(ROOT, 'node_modules', p), true);
@@ -28,14 +29,20 @@ const appPage = () => readFileSync(join(ROOT, 'index.html'), 'utf8').replace(/<l
 
 export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultLimit = 40, totalLimit = 500, log = console.log }) {
   const origin = new URL(publicUrl).origin, secure = origin.startsWith('https:'), COOKIE = secure ? '__Host-sid' : 'sid';
-  const db = openDb(dataDir), rate = limiter(), files = loadFiles(), running = new Map();
+  const db = openDb(dataDir), rate = limiter(db), files = loadFiles(), running = new Map();
   const html = { app: appPage(), login: page('login.html'), admin: page('admin.html') };
   const now = () => Date.now(), today = () => new Date().toISOString().slice(0, 10);
   const note = (who, what) => db.run('INSERT INTO log (at, who, what) VALUES (?, ?, ?)', now(), who, what);
 
   const noAdmin = () => !db.get("SELECT 1 FROM users WHERE role = 'admin'");
-  let setup = noAdmin() ? token().slice(0, 20) : null;
-  if (setup) log(`\nErste Einrichtung: Öffne ${origin}/login?neu und registriere dich mit diesem Einrichtungscode: ${setup}\n`);
+  // Der Code liegt als Datei im Datenordner: Unter Plesk laufen mehrere Prozesse, und alle müssen denselben kennen.
+  const codeFile = join(dataDir, 'einrichtungscode.txt');
+  function setup() {
+    if (!noAdmin()) return null;
+    try { writeFileSync(codeFile, token().slice(0, 20), { flag: 'wx', mode: 0o600 }); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    return readFileSync(codeFile, 'utf8').trim() || null;
+  }
+  if (setup()) log(`\nErste Einrichtung: Öffne ${origin}/login?neu und registriere dich mit diesem Einrichtungscode: ${setup()}\nEr steht auch in ${codeFile}\n`);
 
   function tidy() { db.run('DELETE FROM sessions WHERE seen < ? OR created < ?', now() - IDLE, now() - MAXAGE); db.run('DELETE FROM links WHERE expires < ?', now()); db.run('DELETE FROM log WHERE at < ?', now() - 90 * DAY); db.run('DELETE FROM usage WHERE day < ?', new Date(now() - 90 * DAY).toISOString().slice(0, 10)); }
   tidy(); const timer = setInterval(tidy, 36e5); timer.unref();
@@ -72,20 +79,44 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
   function newLink(id) { const t = token(); db.run('INSERT OR REPLACE INTO links (hash, user_id, expires) VALUES (?, ?, ?)', sha(t), id, now() + LINK); return `${origin}/login#code=${t}`; }
   async function confirm(me, pw) { rate.hit('pw:' + me.id, 8, 15); if (!await checkPassword(String(pw ?? '').slice(0, 200), db.get('SELECT hash FROM users WHERE id = ?', me.id)?.hash)) throw bad(403, 'Das aktuelle Passwort stimmt nicht.'); rate.clear('pw:' + me.id); }
 
+  function saveDoc(me, id, data) {
+    const json = JSON.stringify(data), s = db.get('SELECT count(*) n, coalesce(sum(length(json)), 0) size FROM docs WHERE user_id = ? AND id <> ?', me.id, id);
+    if (s.n >= 500 || s.size + json.length > 60 * MB) throw bad(413, 'Dein Speicher ist voll. Lösche alte Bewerbungen.');
+    if (!db.get("SELECT 1 FROM users WHERE id = ? AND status = 'active'", me.id)) throw bad(401, 'Dieses Konto ist nicht mehr freigeschaltet.');
+    db.run('INSERT INTO docs (user_id, id, json, updated) VALUES (?, ?, ?, ?) ON CONFLICT (user_id, id) DO UPDATE SET json = excluded.json, updated = excluded.updated', me.id, id, json, now());
+  }
+
+  /* ---------- Claude-Anfragen ---------- */
+  const used = id => db.get('SELECT calls FROM usage WHERE user_id = ? AND day = ?', id, today())?.calls ?? 0;
+  // Prüft, ob noch `need` Anfragen frei sind, und zählt jede, die `work` stellt.
+  async function aiFor(req, res, me, need, work) {
+    if ((running.get(me.id) ?? 0) >= 3) throw bad(429, 'Es laufen schon Anfragen. Warte, bis sie fertig sind.');
+    if (used(me.id) + need > me.ai_limit) throw bad(429, 'Dein Tageslimit ist erreicht. Morgen geht es weiter.');
+    if (db.get('SELECT coalesce(sum(calls), 0) n FROM usage WHERE day = ?', today()).n + need > totalLimit) throw bad(429, 'Das Tageslimit der App ist erreicht. Morgen geht es weiter.');
+    const counted = (...a) => { db.run('INSERT INTO usage (user_id, day, calls) VALUES (?, ?, 1) ON CONFLICT (user_id, day) DO UPDATE SET calls = calls + 1', me.id, today()); return ai(...a); };
+    running.set(me.id, (running.get(me.id) ?? 0) + 1);
+    const stop = new AbortController(); res.on('close', () => stop.abort());
+    // Leerzeichen halten die Verbindung offen; davor stehendes Leerzeichen ist gültiges JSON.
+    res.writeHead(200, { 'Content-Type': 'application/json', 'X-Accel-Buffering': 'no' }); res.write(' '); const beat = setInterval(() => res.write(' '), 10000);
+    try { res.end(JSON.stringify(await work(counted, stop.signal))); }
+    catch (e) { if (!e.shown && !stop.signal.aborted) console.error(e); stop.abort(); if (!res.destroyed) res.end(JSON.stringify({ error: e.shown ? e.message : 'Das hat nicht geklappt. Versuch es noch einmal.' })); }
+    finally { clearInterval(beat); const n = running.get(me.id) - 1; n > 0 ? running.set(me.id, n) : running.delete(me.id); }
+  }
+
   /* ---------- Offene Wege ---------- */
   const open = {
-    'GET /api/setup': () => ({ setup: !!setup }),
+    'GET /api/setup': () => ({ setup: noAdmin() }),
     async 'POST /api/register'(req, res) {
       rate.hit('reg:' + ip(req), 6, 60); const b = await body(req, 4096), email = mail(b.email), name = nameOf(b.name); goodPw(b.password, email);
-      const code = typeof b.setup === 'string' ? b.setup.trim() : '';
-      if (setup) { if (sha(code) !== sha(setup)) throw bad(403, 'Der Einrichtungscode stimmt nicht. Er steht in der Ausgabe des Servers.'); }
+      const code = typeof b.setup === 'string' ? b.setup.trim() : '', want = setup();
+      if (noAdmin()) { if (!want || sha(code) !== sha(want)) throw bad(403, 'Der Einrichtungscode stimmt nicht. Er steht in der Ausgabe des Servers.'); }
       else if (db.get("SELECT count(*) n FROM users WHERE status = 'pending'").n >= 200) throw bad(503, 'Gerade sind keine neuen Anmeldungen möglich.');
       const hash = await hashPassword(b.password);
       const first = db.tx(() => { // Einrichtungscode gilt genau einmal
-        if (code && setup && code === setup) { if (!noAdmin()) throw bad(403, 'Die Einrichtung ist schon abgeschlossen.'); return addUser(email, name, hash, 'admin', 'active'); }
+        if (want) { if (!noAdmin()) throw bad(403, 'Die Einrichtung ist schon abgeschlossen.'); return addUser(email, name, hash, 'admin', 'active'); }
         if (!db.get('SELECT 1 FROM users WHERE email = ?', email)) addUser(email, name, hash, 'user', 'pending'); return null;
       });
-      if (first) { setup = null; note(email, 'Admin-Konto eingerichtet'); signIn(req, res, first); return { ok: true }; }
+      if (first) { rmSync(codeFile, { force: true }); note(email, 'Admin-Konto eingerichtet'); signIn(req, res, first); return { ok: true }; }
       return { waiting: true }; // gleiche Antwort, auch wenn es das Konto schon gibt
     },
     async 'POST /api/login'(req, res) {
@@ -108,7 +139,6 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
   };
 
   /* ---------- Angemeldet ---------- */
-  const used = id => db.get('SELECT calls FROM usage WHERE user_id = ? AND day = ?', id, today())?.calls ?? 0;
   const user = {
     'GET /api/me': (req, res, me) => ({ id: me.id, email: me.email, name: me.name, admin: me.role === 'admin', used: used(me.id), limit: me.ai_limit }),
     'POST /api/logout'(req, res, me) { db.run('DELETE FROM sessions WHERE hash = ?', me.session); res.setHeader('Set-Cookie', cookie('', 0)); res.setHeader('Clear-Site-Data', '"cache", "storage"'); return { ok: true }; },
@@ -121,34 +151,40 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
     },
     'GET /api/docs': (req, res, me) => ({ docs: db.all('SELECT id, json FROM docs WHERE user_id = ?', me.id).map(d => ({ id: d.id, data: JSON.parse(d.json) })) }),
     async 'PUT /api/docs/:id'(req, res, me, id) {
-      const json = JSON.stringify(await body(req, 3 * MB)), s = db.get('SELECT count(*) n, coalesce(sum(length(json)), 0) size FROM docs WHERE user_id = ? AND id <> ?', me.id, id);
-      if (s.n >= 500 || s.size + json.length > 60 * MB) throw bad(413, 'Dein Speicher ist voll. Lösche alte Bewerbungen.');
-      if (!who(req)) throw bad(401, 'Bitte melde dich neu an.');
-      db.run('INSERT INTO docs (user_id, id, json, updated) VALUES (?, ?, ?, ?) ON CONFLICT (user_id, id) DO UPDATE SET json = excluded.json, updated = excluded.updated', me.id, id, json, now()); return { ok: true };
+      const data = await body(req, 3 * MB); if (!who(req)) throw bad(401, 'Bitte melde dich neu an.');
+      saveDoc(me, id, data); return { ok: true };
     },
     'DELETE /api/docs/:id'(req, res, me, id) { db.run('DELETE FROM docs WHERE user_id = ? AND id = ?', me.id, id); return { ok: true }; },
     async 'POST /api/ai'(req, res, me) {
       const b = await body(req, 14 * MB), images = b.images ?? [];
       if (typeof b.prompt !== 'string' || !b.prompt || b.prompt.length > 120000) throw bad(400, 'Der Text ist zu lang. Kürze ihn und versuch es erneut.');
       if (!Array.isArray(images) || images.length > 5 || images.some(i => !['image/jpeg', 'image/png', 'image/webp'].includes(i?.type) || typeof i.data !== 'string' || !/^[A-Za-z0-9+/]+=*$/.test(i.data))) throw bad(400, 'Das Bild konnte nicht gelesen werden. Nimm eine andere Datei.');
-      if ((running.get(me.id) ?? 0) >= 3) throw bad(429, 'Es laufen schon Anfragen. Warte, bis sie fertig sind.');
-      if (used(me.id) >= me.ai_limit) throw bad(429, 'Dein Tageslimit ist erreicht. Morgen geht es weiter.');
-      if (db.get('SELECT coalesce(sum(calls), 0) n FROM usage WHERE day = ?', today()).n >= totalLimit) throw bad(429, 'Das Tageslimit der App ist erreicht. Morgen geht es weiter.');
-      db.run('INSERT INTO usage (user_id, day, calls) VALUES (?, ?, 1) ON CONFLICT (user_id, day) DO UPDATE SET calls = calls + 1', me.id, today());
-      running.set(me.id, (running.get(me.id) ?? 0) + 1);
-      const stop = new AbortController(); res.on('close', () => stop.abort());
-      // Leerzeichen halten die Verbindung offen; davor stehendes Leerzeichen ist gültiges JSON.
-      res.writeHead(200, { 'Content-Type': 'application/json', 'X-Accel-Buffering': 'no' }); res.write(' '); const beat = setInterval(() => res.write(' '), 10000);
-      try { const data = await ai({ prompt: b.prompt, images, web: b.web === true }, stop.signal); res.end(JSON.stringify({ data })); }
-      catch (e) { if (!e.shown && !stop.signal.aborted) console.error(e); if (!res.destroyed) res.end(JSON.stringify({ error: e.shown ? e.message : 'Das hat nicht geklappt. Versuch es noch einmal.' })); }
-      finally { clearInterval(beat); const n = running.get(me.id) - 1; n > 0 ? running.set(me.id, n) : running.delete(me.id); }
-    }
+      return aiFor(req, res, me, 1, async (ai, signal) => ({ data: await ai({ prompt: b.prompt, images, web: b.web === true }, signal) }));
+    },
+    'GET /api/keys': (req, res, me) => ({ keys: db.all('SELECT id, name, start, created, used FROM keys WHERE user_id = ? ORDER BY created DESC', me.id) }),
+    async 'POST /api/keys'(req, res, me) {
+      const b = await body(req, 4096), name = nameOf(b.name); await confirm(me, b.old);
+      if (db.get('SELECT count(*) n FROM keys WHERE user_id = ?', me.id).n >= 10) throw bad(409, 'Mehr als zehn Schlüssel gehen nicht. Lösche zuerst einen.');
+      const key = 'bw_' + token(), id = randomUUID(); db.run('INSERT INTO keys (id, user_id, name, hash, start, created) VALUES (?, ?, ?, ?, ?, ?)', id, me.id, name, sha(key), key.slice(0, 7), now());
+      note(me.email, 'API-Schlüssel erstellt'); return { id, key };
+    },
+    'DELETE /api/keys/:id'(req, res, me, id) { if (!db.run('DELETE FROM keys WHERE user_id = ? AND id = ?', me.id, id).changes) throw bad(404, 'Diesen Schlüssel gibt es nicht mehr.'); note(me.email, 'API-Schlüssel gelöscht'); return { ok: true }; }
   };
+
+  /* ---------- Schnittstelle /api/v1: nur mit Schlüssel, nie mit Cookie ---------- */
+  const v1 = makeApi({ db, now, bad, body, saveDoc, aiFor });
+  function keyUser(req) {
+    const k = (req.headers.authorization || '').match(/^Bearer\s+(\S+)$/i)?.[1] ?? req.headers['x-api-key'] ?? '';
+    const u = k.startsWith('bw_') && db.get("SELECT u.id, u.email, u.name, u.role, u.ai_limit, k.id AS key, k.used FROM keys k JOIN users u ON u.id = k.user_id WHERE k.hash = ? AND u.status = 'active'", sha(k));
+    if (!u) { rate.hit('key:' + ip(req), 60, 15); throw bad(401, 'Der API-Schlüssel fehlt oder ist ungültig.'); }
+    rate.hit('api:' + u.key, 120, 1); if (now() - (u.used ?? 0) > 6e4) db.run('UPDATE keys SET used = ? WHERE id = ?', now(), u.key);
+    return { ...u, used: () => used(u.id) };
+  }
 
   /* ---------- Verwaltung ---------- */
   const target = (me, id) => { if (id === me.id) throw bad(409, 'Dein eigenes Konto änderst du über „Konto“.'); const u = db.get('SELECT id, email, role, status FROM users WHERE id = ?', id); if (!u) throw bad(404, 'Dieses Konto gibt es nicht mehr.'); return u; };
   const admin = {
-    'GET /api/admin/users': (req, res, me) => ({ me: me.id, users: db.all(`SELECT u.id, u.email, u.name, u.role, u.status, u.ai_limit AS "limit", u.created, u.last_login AS login, u.hash <> '' AS ready, (SELECT count(*) FROM docs d WHERE d.user_id = u.id AND d.id <> 'profile') AS apps, coalesce((SELECT calls FROM usage g WHERE g.user_id = u.id AND g.day = ?), 0) AS used FROM users u ORDER BY u.status = 'pending' DESC, u.name COLLATE NOCASE`, today()) }),
+    'GET /api/admin/users': (req, res, me) => ({ me: me.id, users: db.all(`SELECT u.id, u.email, u.name, u.role, u.status, u.ai_limit AS "limit", u.created, u.last_login AS login, u.hash <> '' AS ready, (SELECT count(*) FROM docs d WHERE d.user_id = u.id AND d.id NOT IN ('profile', 'settings') AND d.id NOT LIKE 'profile-%') AS apps, coalesce((SELECT calls FROM usage g WHERE g.user_id = u.id AND g.day = ?), 0) AS used FROM users u ORDER BY u.status = 'pending' DESC, u.name COLLATE NOCASE`, today()) }),
     'GET /api/admin/log': () => ({ log: db.all('SELECT at, who, what FROM log ORDER BY id DESC LIMIT 60') }),
     async 'POST /api/admin/users'(req, res, me) { const b = await body(req, 4096), email = mail(b.email), name = nameOf(b.name); if (db.get('SELECT 1 FROM users WHERE email = ?', email)) throw bad(409, 'Für diese Adresse gibt es schon ein Konto.'); const id = addUser(email, name, '', 'user', 'active'); note(me.email, `Konto angelegt: ${email}`); return { id, link: newLink(id) }; },
     async 'PATCH /api/admin/users/:id'(req, res, me, id) {
@@ -184,9 +220,14 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
       if (path === '/admin') return me?.role === 'admin' ? send(res, 200, TYPES['.html'], html.admin) : go(res, me ? '/' : '/login');
       return send(res, 404, 'text/plain; charset=utf-8', 'Diese Seite gibt es nicht.');
     }
+    if (path.startsWith('/api/v1/')) {
+      const me = keyUser(req), m = path.match(/^(\/api\/v1\/(?:profiles|applications)\/)([\w-]{1,64})$/), key = `${req.method} ${m ? m[1] + ':id' : path}`;
+      if (!Object.hasOwn(v1, key)) throw bad(404, 'Das gibt es nicht.');
+      const r = await v1[key](req, res, me, m?.[2]); if (!res.headersSent) send(res, res.statusCode, 'application/json', JSON.stringify(r)); return;
+    }
     // Fremde Seiten dürfen nichts auslösen: Herkunft muss die eigene sein.
     if (!get && req.headers.origin !== origin) throw bad(403, `Diese Adresse passt nicht. Öffne die App über ${origin}.`);
-    let id, key = `${req.method} ${path}`; const m = path.match(/^(\/api\/(?:docs|admin\/users)\/)([\w-]{1,64})(\/link)?$/); if (m) { id = m[2]; key = `${req.method} ${m[1]}:id${m[3] ?? ''}`; }
+    let id, key = `${req.method} ${path}`; const m = path.match(/^(\/api\/(?:docs|keys|admin\/users)\/)([\w-]{1,64})(\/link)?$/); if (m) { id = m[2]; key = `${req.method} ${m[1]}:id${m[3] ?? ''}`; }
     let r; if (Object.hasOwn(open, key)) r = await open[key](req, res);
     else {
       const me = who(req); if (!me) throw bad(401, 'Bitte melde dich neu an.');
@@ -201,17 +242,19 @@ export function createApp({ dataDir, publicUrl, ai, trustProxy = false, defaultL
     if (e.retry) res.setHeader('Retry-After', e.retry); if (!req.complete) res.setHeader('Connection', 'close');
     send(res, e.status || 500, 'application/json', JSON.stringify({ error: e.status ? e.message : 'Da ist etwas schiefgegangen. Versuch es noch einmal.' }));
   }));
-  return { server, db, setupCode: () => setup, close: () => new Promise(r => { clearInterval(timer); rate.stop(); server.closeAllConnections(); server.close(() => { db.close(); r(); }); }) };
+  return { server, db, setupCode: setup, close: () => new Promise(r => { clearInterval(timer); rate.stop(); server.closeAllConnections(); server.close(() => { db.close(); r(); }); }) };
 }
 
 /* ---------- Start ---------- */
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const e = process.env, port = +(e.PORT || 3000), publicUrl = e.PUBLIC_URL || `http://localhost:${port}`, u = new URL(publicUrl), local = ['localhost', '127.0.0.1'].includes(u.hostname);
+export function start({ passenger = false } = {}) {
+  const e = process.env; if (passenger && !e.PUBLIC_URL) { console.error('PUBLIC_URL fehlt. Trag die https-Adresse der App in Plesk bei den Umgebungsvariablen ein.'); process.exit(1); }
+  const port = +(e.PORT || 3000), publicUrl = e.PUBLIC_URL || `http://localhost:${port}`, u = new URL(publicUrl), local = ['localhost', '127.0.0.1'].includes(u.hostname);
   if (u.protocol !== 'https:' && !local) { console.error('PUBLIC_URL muss mit https:// beginnen. Ohne Verschlüsselung wären Passwörter mitlesbar.'); process.exit(1); }
   const num = (v, d) => v === undefined || v === '' ? d : +v;
   if (!e.ANTHROPIC_API_KEY) console.warn('ANTHROPIC_API_KEY fehlt: Anmelden und Bearbeiten gehen, automatisches Schreiben nicht.');
-  let ai; const app = createApp({ dataDir: e.DATA_DIR || join(ROOT, 'data'), publicUrl, trustProxy: e.TRUST_PROXY === '1', defaultLimit: num(e.AI_LIMIT_USER, 40), totalLimit: num(e.AI_LIMIT_TOTAL, 500),
+  let ai; const app = createApp({ dataDir: e.DATA_DIR || join(ROOT, 'data'), publicUrl, trustProxy: passenger ? e.TRUST_PROXY !== '0' : e.TRUST_PROXY === '1', defaultLimit: num(e.AI_LIMIT_USER, 40), totalLimit: num(e.AI_LIMIT_TOTAL, 500),
     ai: (...a) => { if (!e.ANTHROPIC_API_KEY) throw bad(503, 'Das automatische Schreiben ist noch nicht eingerichtet. Sag der Verwaltung Bescheid.'); return (ai ??= makeAi({ model: e.CLAUDE_MODEL || undefined }))(...a); } });
   app.server.listen(port, e.HOST || (e.PUBLIC_URL && !local ? '0.0.0.0' : '127.0.0.1'), () => console.log(`Läuft auf ${publicUrl}`));
   for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => app.close().then(() => process.exit(0)));
 }
+if (process.argv[1] === fileURLToPath(import.meta.url)) start();

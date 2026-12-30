@@ -4,7 +4,7 @@ Browser-App: Link zur Stellenanzeige einfügen, Deckblatt, Anschreiben und Leben
 
 Es gibt zwei Fassungen mit demselben Code:
 
-- **Eigener Server** (`server/`): Anmeldung mit E-Mail und Passwort, Benutzerverwaltung, Daten je Konto getrennt.
+- **Eigener Server** (`server/`): Anmeldung mit E-Mail und Passwort, Benutzerverwaltung, mehrere Profile je Konto, API für andere Programme, Daten je Konto getrennt.
 - **Claude-Artifact**: nur die Dateien im Hauptordner, Anmeldung über das Claude-Konto.
 
 ## Auf dem eigenen Rechner starten
@@ -20,16 +20,26 @@ Ohne API-Schlüssel geht alles außer dem automatischen Schreiben und Einlesen.
 
 ## Ins Internet stellen
 
-Nötig ist ein Anbieter, der Docker-Container **mit dauerhaftem Speicher** und HTTPS betreibt. Reine Webspace- oder Functions-Angebote reichen nicht.
+**Plesk mit Git:** Schritt für Schritt in [docs/PLESK.md](docs/PLESK.md).
+
+**Docker:** Nötig ist ein Anbieter, der Docker-Container **mit dauerhaftem Speicher** und HTTPS betreibt. Reine Webspace- oder Functions-Angebote reichen nicht.
 
 1. Repository als Docker-Dienst anlegen (`Dockerfile` ist dabei).
 2. Dauerhaften Speicher unter `/data` einhängen, beschreibbar für Benutzer-ID 1000 (bei Railway stattdessen `RAILWAY_RUN_UID=0` setzen). Ohne ihn sind nach jedem Neustart alle Konten weg.
 3. Variablen setzen: `ANTHROPIC_API_KEY`, `PUBLIC_URL` (die genaue `https://`-Adresse), `TRUST_PROXY=1`, wenn genau ein Proxy davor steht.
 4. Starten und den Einrichtungscode aus dem Protokoll verwenden.
 
-Nur eine Instanz betreiben. Zum Sichern den Dienst anhalten und den Ordner `/data` kopieren. Wer die App für andere öffnet, braucht Impressum und Datenschutzerklärung und muss angeben, dass Texte zur Verarbeitung an Anthropic gehen.
+Nur einen Container betreiben. Zum Sichern den Dienst anhalten und den Ordner `/data` kopieren. Wer die App für andere öffnet, braucht Impressum und Datenschutzerklärung und muss angeben, dass Texte zur Verarbeitung an Anthropic gehen.
 
 Alle Einstellungen stehen in `.env.example`. Mit `CLAUDE_MODEL` lässt sich das Modell wechseln.
+
+## Profile
+
+Unter „Mein Profil“ lassen sich bis zu 20 Profile anlegen, kopieren und löschen, etwa für verschiedene Berufsziele. Bei mehreren steht die Auswahl über „Bewerbung erstellen“. Jede Bewerbung merkt sich ihr Profil für Foto und Umschreiben.
+
+## API
+
+Profile verwalten und Bewerbungen schreiben lassen, mit Schlüsseln aus „Konto > API-Zugang“. Beschreibung in [docs/API.md](docs/API.md).
 
 ## Benutzerverwaltung
 
@@ -41,7 +51,8 @@ Unter `/admin`: freischalten, sperren, löschen, Adminrechte, Tageslimit für Cl
 - Sitzung: zufälliges Token, nur als Hash gespeichert, Cookie `HttpOnly`, `Secure`, `SameSite`; endet nach 7 Tagen ohne Nutzung, spätestens nach 30
 - Begrenzte Anmeldeversuche, gleiche Antwort bei bekannter und unbekannter Adresse
 - Herkunftsprüfung bei jeder Änderung, strenge Content-Security-Policy, keine Inhalte von Dritten im Browser
-- Der API-Schlüssel bleibt auf dem Server
+- Der Anthropic-Schlüssel bleibt auf dem Server
+- Eigene API-Schlüssel: nur als Hash gespeichert, Erstellen nur mit Passwort, gelten nur für `/api/v1` und sind dort der einzige Zugang
 - `npm audit` meldet pdf.js 3.11 (Codeausführung über präparierte PDFs). Der betroffene Weg ist mit `isEvalSupported: false` und der Content-Security-Policy abgeschaltet.
 
 ## Dateien
@@ -50,8 +61,11 @@ Unter `/admin`: freischalten, sperren, löschen, Adminrechte, Tageslimit für Cl
 | --- | --- |
 | `index.html`, `style.css`, `app.js` | Oberfläche und Ablauf |
 | `templates.js`, `doc.css`, `fonts/` | Designvorlagen, Seitenumbruch, Schriften (OFL, siehe `fonts/LICENSE.txt`) |
+| `generate.js` | Kern des Generators: Prompts und Aufbau, für Browser und Server |
 | `export.js` | PDF, Word, Lebenslauf einlesen |
 | `server/index.js` | Wege, Konten, Verwaltung |
+| `server/api.js` | Schnittstelle `/api/v1` |
+| `app.cjs`, `deploy/plesk.sh`, `public/` | Start, Aktualisierung und leerer Dokumentenstamm für Plesk |
 | `server/security.js`, `server/db.js`, `server/ai.js` | Passwörter und Limits, SQLite, Claude |
 | `server/web/` | Anmeldung, Konto, Benutzerverwaltung |
-| `server/test.js` | Tests: `npm test` |
+| `server/*test*.js` | Tests: `npm test` |

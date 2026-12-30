@@ -16,6 +16,7 @@
       <label for="jobText" id="pasteLabel">Anzeigentext einfügen</label>
       <textarea id="jobText" rows="6" placeholder="Auf der Anzeige alles markieren (Strg+A), kopieren (Strg+C) und hier einfügen (Strg+V)"></textarea>
     </div>
+    <div id="useBox" hidden><label for="useProfile">Profil für neue Bewerbungen</label><select id="useProfile"></select></div>
     <button type="button" id="togglePaste" class="link">Stattdessen Anzeigentext einfügen</button>
   </form>
   <div id="setup" hidden><p><b>Einmalig vorab:</b> Lebenslauf hochladen, damit die App weiß, wer du bist.</p><label class="btn white file">Lebenslauf hochladen<input type="file" id="cvQuick" accept=".pdf,.docx,.txt,.md,image/jpeg,image/png,image/webp"></label></div>
@@ -50,6 +51,8 @@
 <dialog id="profile" aria-labelledby="pTitle"><form id="pForm" method="dialog">
   <div class="dhead"><h2 id="pTitle">Mein Profil</h2><button type="button" id="pClose" class="quiet">Schließen</button></div>
   <p>Aus diesen Angaben entstehen alle Bewerbungen. Gespeichert wird privat unter deinem Konto. Zum Schreiben gehen Werdegang und Kenntnisse an Claude, ohne Adresse, Telefon und Foto; ein hochgeladener Lebenslauf wird einmal ganz gelesen.</p>
+  <div class="pick"><label for="pPick">Profil<select id="pPick"></select></label><label for="p-label">Bezeichnung (nur für dich)<input id="p-label" maxlength="100" placeholder="z. B. Projektleitung"></label>
+  <span><button type="button" id="pNew">Neues Profil</button> <button type="button" id="pCopy">Kopieren</button> <button type="button" id="pDel" class="quiet">Profil löschen</button></span></div>
   <div class="two"><label class="btn file blue">Lebenslauf einlesen<input type="file" id="cvFile" accept=".pdf,.docx,.txt,.md,image/jpeg,image/png,image/webp"></label>
   <span class="photo"><img id="pPhoto" alt="Bewerbungsfoto" hidden><label class="btn file">Foto wählen<input type="file" id="photoFile" accept="image/jpeg,image/png,image/webp"></label><button type="button" id="photoDel" class="quiet" hidden>Foto entfernen</button></span></div>
   <p id="pMsg" role="status"></p>
@@ -60,5 +63,5 @@
 </form></dialog>
 <div id="press" aria-hidden="true"></div>
 <div id="toast" role="status" hidden><span></span><button type="button">Rückgängig</button></div>
-<script src="templates.js"></script><script src="export.js"></script><script src="app.js"></script>
+<script src="templates.js"></script><script src="export.js"></script><script src="generate.js"></script><script src="app.js"></script>
 </body></html>

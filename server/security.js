@@ -27,11 +27,14 @@ export function passwordProblem(pw, email = '') {
   if (new Set(pw).size < 6 || rest.replace(/[\d\W_]/g, '').length < 3 && rest.length < 8) return 'Das Passwort ist zu leicht zu erraten. Nimm zum Beispiel vier zufällige Wörter.';
 }
 
-// Zählt Versuche je Schlüssel in einem Zeitfenster.
-export function limiter() {
-  const m = new Map(); const t = setInterval(() => { const n = Date.now(); for (const [k, v] of m) if (v.until < n) m.delete(k); }, 60000); t.unref();
+// Zählt Versuche je Schlüssel in einem Zeitfenster. In der Datenbank, damit es über mehrere Prozesse und Neustarts gilt.
+export function limiter(db) {
+  const t = setInterval(() => db.run('DELETE FROM tries WHERE until < ?', Date.now()), 60000); t.unref();
   return {
-    hit(key, max, minutes) { const n = Date.now(); let v = m.get(key); if (!v || v.until < n) m.set(key, v = { c: 0, until: n + minutes * 60000 }); if (++v.c > max) throw Object.assign(Error('Zu viele Versuche. Warte ein paar Minuten.'), { status: 429, retry: Math.ceil((v.until - n) / 1000) }); },
-    clear: key => m.delete(key), stop: () => clearInterval(t)
+    hit(key, max, minutes) {
+      const n = Date.now(), r = db.get('INSERT INTO tries (key, n, until) VALUES (?1, 1, ?2) ON CONFLICT (key) DO UPDATE SET n = iif(until < ?3, 1, n + 1), until = iif(until < ?3, ?2, until) RETURNING n, until', sha(key), n + minutes * 60000, n);
+      if (r.n > max) throw Object.assign(Error('Zu viele Versuche. Warte ein paar Minuten.'), { status: 429, retry: Math.ceil((r.until - n) / 1000) });
+    },
+    clear: key => db.run('DELETE FROM tries WHERE key = ?', sha(key)), stop: () => clearInterval(t)
   };
 }

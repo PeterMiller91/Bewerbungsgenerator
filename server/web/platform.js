@@ -27,16 +27,27 @@
     <p><b id="kName"></b><br><span id="kMail"></span></p><p id="kUse" class="hint"></p><p id="kMsg" class="err" role="status"></p>
     <section><button type="button" id="kOut" class="blue">Abmelden</button><button type="button" id="kOthers" class="quiet">Auf allen anderen Geräten abmelden</button></section>
     <form id="kPw"><h3>Passwort ändern</h3><input type="text" autocomplete="username" hidden><label>Aktuelles Passwort<input name="old" type="password" autocomplete="current-password" maxlength="200" required></label><label>Neues Passwort<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="200" required></label><p class="hint">Mindestens 12 Zeichen. Danach bist du auf allen anderen Geräten abgemeldet.</p><button>Passwort ändern</button></form>
+    <form id="kKey"><h3>API-Zugang</h3><p class="hint">Damit greifen andere Programme auf deine Profile und Bewerbungen zu und nutzen dein Tageslimit. Gib einen Schlüssel nur Programmen, denen du vertraust. Ein neues Passwort ändert bestehende Schlüssel nicht. Adresse: <b id="kUrl"></b></p><ul id="kKeys" class="keys"></ul>
+      <label id="kNewBox" hidden>Neuer Schlüssel, wird nur jetzt angezeigt<input id="kNew" readonly></label>
+      <label>Name des Programms<input name="name" maxlength="100" autocomplete="off" required></label><label>Aktuelles Passwort<input name="old" type="password" autocomplete="current-password" maxlength="200" required></label><button>Schlüssel erstellen</button></form>
     <form id="kDel"><h3>Konto löschen</h3><p class="hint">Löscht dein Profil, dein Foto und alle Bewerbungen endgültig. Lade vorher herunter, was du behalten willst.</p><label>Aktuelles Passwort<input name="old" type="password" autocomplete="current-password" maxlength="200" required></label><button class="red">Konto endgültig löschen</button></form>`;
   document.body.append(d); const $k = id => document.getElementById(id), msg = t => { $k('kMsg').textContent = t; $k('kMsg').scrollIntoView({ block: 'nearest' }); };
-  btn.onclick = async () => { d.showModal(); msg(''); try { const m = await api('GET', 'me'); $k('kName').textContent = m.name; $k('kMail').textContent = m.email; $k('kPw').querySelector('[autocomplete=username]').value = m.email; $k('kUse').textContent = `Heute ${m.used} von ${m.limit} Claude-Anfragen genutzt. Eine Bewerbung braucht drei.`; } catch (e) { msg(e.message); } };
+  const node = (t, p, ...k) => { const e = Object.assign(document.createElement(t), p); e.append(...k); return e; }, day = t => new Date(t).toLocaleDateString('de-DE');
+  async function drawKeys() {
+    const { keys } = await api('GET', 'keys');
+    $k('kKeys').replaceChildren(...keys.map(k => node('li', {}, node('span', {}, node('b', { textContent: k.name }), ` ${k.start}…, seit ${day(k.created)}, ${k.used ? 'zuletzt genutzt ' + day(k.used) : 'noch nie genutzt'}`),
+      node('button', { type: 'button', className: 'quiet', textContent: 'Löschen', onclick: async () => { try { await api('DELETE', 'keys/' + k.id); await drawKeys(); $k('kNewBox').hidden = true; msg(`Der Schlüssel „${k.name}“ gilt nicht mehr.`); } catch (e) { msg(e.message); } } }))));
+  }
+  $k('kUrl').textContent = location.origin + '/api/v1'; d.addEventListener('close', () => { $k('kNew').value = ''; $k('kNewBox').hidden = true; });
+  btn.onclick = async () => { d.showModal(); msg(''); drawKeys().catch(e => msg(e.message)); try { const m = await api('GET', 'me'); $k('kName').textContent = m.name; $k('kMail').textContent = m.email; $k('kPw').querySelector('[autocomplete=username]').value = m.email; $k('kUse').textContent = `Heute ${m.used} von ${m.limit} Claude-Anfragen genutzt. Eine Bewerbung braucht drei.`; } catch (e) { msg(e.message); } };
   $k('kClose').onclick = () => d.close();
   // Letzte Eingaben werden verzögert gespeichert: erst abwarten, dann abmelden.
   const settle = async () => { await new Promise(r => setTimeout(r, 900)); await Promise.allSettled([...pending]); };
-  const act = (el, f) => async e => { e.preventDefault(); const b = el.querySelector?.('button') || el; b.disabled = true; msg(''); try { await f(e.target.elements); } catch (x) { msg(x.message); } finally { b.disabled = false; } };
+  const act = (el, f) => async e => { e.preventDefault(); const b = el.querySelector?.('button:not([type])') || el; b.disabled = true; msg(''); try { await f(e.target.elements); } catch (x) { msg(x.message); } finally { b.disabled = false; } };
   $k('kOut').onclick = act($k('kOut'), async () => { await settle(); await api('POST', 'logout', {}); leaving = true; location.replace('/login'); });
   $k('kOthers').onclick = act($k('kOthers'), async () => { await api('POST', 'logout-others', {}); msg('Alle anderen Geräte sind abgemeldet.'); });
   $k('kPw').onsubmit = act($k('kPw'), async f => { await api('POST', 'password', { old: f.old.value, password: f.password.value }); $k('kPw').reset(); msg('Dein Passwort ist geändert.'); });
+  $k('kKey').onsubmit = act($k('kKey'), async f => { const { key } = await api('POST', 'keys', { name: f.name.value, old: f.old.value }); $k('kKey').reset(); $k('kNew').value = key; $k('kNewBox').hidden = false; await drawKeys(); $k('kNew').select(); msg('Schlüssel erstellt. Kopiere ihn jetzt, später ist er nicht mehr sichtbar.'); });
   $k('kDel').onsubmit = act($k('kDel'), async f => { const old = f.old.value; await settle(); await api('POST', 'delete-account', { old }); leaving = true; location.replace('/login'); });
   me.then(m => { if (m.admin) nav.append(Object.assign(document.createElement('a'), { href: '/admin', className: 'btn ghost', textContent: 'Benutzer' })); }).catch(() => {});
 }

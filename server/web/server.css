@@ -5,6 +5,7 @@
 .gate label input,#konto label input{margin-top:6px}.gate .hint,.hint{font-size:14px;color:var(--soft);margin:0}.err{font-weight:600;margin:0}.err:empty{display:none}
 .gate .swap{margin:18px 0 0;text-align:center}
 #konto{width:min(520px,calc(100vw - 24px))}#konto form,#konto section{display:grid;gap:12px;padding:16px 0;border-top:1px solid var(--line);justify-items:start}#konto label{width:100%}
+.keys{list-style:none;margin:0;padding:0;width:100%;display:grid;gap:6px;font-size:14px}.keys li{display:flex;justify-content:space-between;align-items:center;gap:12px;background:var(--zone);padding:6px 12px;border-radius:4px}.keys span{overflow-wrap:anywhere}.keys:empty{display:none}
 .red{color:light-dark(#a01515,#ff9c9c)}
 .adm{max-width:1240px;margin:auto;padding:22px max(2vw,16px) 64px;display:grid;gap:26px}.adm h2{margin-bottom:12px}
 .adm .new{display:grid;grid-template-columns:1fr 1fr auto;gap:12px;align-items:end}.adm .new label input{margin-top:6px}
