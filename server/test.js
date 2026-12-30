@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDb } from './db.js';
 import { boot, PW } from './test-helper.js';
 import { makeAi, parseJson } from './ai.js';
 import { hashPassword, checkPassword, passwordProblem } from './security.js';
@@ -75,6 +79,32 @@ test('Claude-Anfragen: Limit je Tag und ungültige Eingaben', async t => {
   const { member, admin, find } = await boot(t), a = await member('a@example.com'), id = (await find('a@example.com')).id; assert.equal((await admin('PATCH', '/api/admin/users/' + id, { limit: 2 })).status, 200); assert.equal((await admin('PATCH', '/api/admin/users/' + id, { limit: -1 })).status, 400);
   assert.deepEqual((await a('POST', '/api/ai', { prompt: 'Hi', web: true })).j.data, { echo: 'Hi', web: true }); assert.equal((await a('POST', '/api/ai', { prompt: '' })).status, 400); assert.equal((await a('POST', '/api/ai', { prompt: 'x', images: [{ type: 'image/svg+xml', data: 'AA' }] })).status, 400);
   assert.equal((await a('POST', '/api/ai', { prompt: 'Hi' })).status, 200); assert.equal((await a('POST', '/api/ai', { prompt: 'Hi' })).status, 429); assert.equal((await a('GET', '/api/me')).j.used, 2);
+});
+
+test('Limits: Admin unbegrenzt, Vorgaben in der Verwaltung einstellbar', async t => {
+  const { member, admin, find } = await boot(t, { defaultLimit: 1, totalLimit: 3 }), chef = await find('chef@example.com'), ask = c => c('POST', '/api/ai', { prompt: 'Hi' }), P = '/api/admin/users/';
+  for (let i = 0; i < 5; i++) assert.equal((await ask(admin)).status, 200); assert.equal(chef.limit, null); const me = (await admin('GET', '/api/me')).j; assert.deepEqual([me.limit, me.left, me.used], [null, null, 5]);
+  const a = await member('a@example.com'), id = (await find('a@example.com')).id; assert.equal((await a('GET', '/api/me')).j.left, 1);
+  assert.equal((await ask(a)).status, 200, 'Admin-Anfragen zählen nicht ins Limit der App'); const no = await ask(a); assert.equal(no.status, 429); assert.equal(no.j.code, 'limit');
+  await admin('PATCH', P + id, { limit: null }); for (let i = 0; i < 4; i++) assert.equal((await ask(a)).status, 200); await admin('PATCH', P + id, { limit: 50 }); assert.match((await ask(a)).j.error, /der App/);
+  assert.equal((await a('PATCH', '/api/admin/limits', { app: null })).status, 403); for (const v of [-1, 1.5, '9', 100001]) assert.equal((await admin('PATCH', '/api/admin/limits', { user: 5, app: v })).status, 400);
+  assert.equal((await admin('PATCH', '/api/admin/limits', { user: 7, app: null })).status, 200); assert.equal((await ask(a)).status, 200); await member('b@example.com'); assert.equal((await find('b@example.com')).limit, 7);
+  assert.equal((await admin('PATCH', P + chef.id, { limit: 5 })).status, 200); assert.equal((await ask(admin)).status, 429); assert.equal((await admin('PATCH', P + chef.id, { limit: null, role: 'user' })).status, 409);
+  await admin('PATCH', P + id, { role: 'admin' }); assert.equal((await find('a@example.com')).limit, null); await admin('PATCH', P + id, { role: 'user' }); assert.equal((await find('a@example.com')).limit, 7);
+});
+
+test('Vorhandene Admins werden beim Umstieg einmal auf unbegrenzt gesetzt', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bw-')); t.after(() => rmSync(dir, { recursive: true })); let db = openDb(dir); const limits = () => db.all('SELECT ai_limit n FROM users ORDER BY id').map(r => r.n), again = () => { db.close(); db = openDb(dir); };
+  for (const [id, role] of [['1', 'admin'], ['2', 'user']]) db.run("INSERT INTO users (id, email, name, role, status, ai_limit, created) VALUES (?, ?, 'x', ?, 'active', 40, 0)", id, id, role);
+  db.run('PRAGMA user_version = 0'); again(); assert.deepEqual(limits(), [-1, 40]); db.run("UPDATE users SET ai_limit = 9 WHERE id = '1'"); again(); assert.deepEqual(limits(), [9, 40]); db.close();
+});
+
+test('Links aus CSV-Dateien', () => {
+  const { readLinks } = globalThis.Generate, L = (t, k) => readLinks(t, k);
+  assert.deepEqual(L('\uFEFFFirma;Webseite;Link\r\n"Muster; Söhne";https://muster.de;https://jobs.de/1\r\nB;https://b.de;\r\n'), { links: ['https://jobs.de/1'], double: 0, bad: 1 });
+  assert.deepEqual(L('https://jobs.de/1\nhttps://jobs.de/1?utm_source=x\n\nwww.jobs.de/2\nkein link\njavascript:alert(1)', ['https://jobs.de/3']), { links: ['https://jobs.de/1', 'https://www.jobs.de/2'], double: 1, bad: 2 });
+  assert.deepEqual(L('Link\nhttps://jobs.de/a,12.html\n').links, ['https://jobs.de/a,12.html']); assert.deepEqual(L('a,"https://jobs.de/a,1"\nb,"https://jobs.de/2"', ['https://jobs.de/2#x', '']), { links: ['https://jobs.de/a,1'], double: 1, bad: 0 });
+  assert.deepEqual(L('sep=;\nStelle;Link zur Anzeige\n"Zeile\n""zwei""";https://jobs.de/5').links, ['https://jobs.de/5']); assert.deepEqual(L('').links, []);
 });
 
 test('Passwörter und Claude-Antworten', async () => {

@@ -6,12 +6,33 @@ const lines = s => S(s).split('\n').map(x => x.replace(/^\s*[-•*–]\s+/, '').
 const KINDS = { work: 'Beruf', edu: 'Ausbildung', other: 'Weiterbildung, Ehrenamt' };
 const emptyProfile = () => ({ name: '', headline: '', street: '', city: '', phone: '', email: '', web: '', birth: '', start: '', salary: '', photo: '', stations: [], skills: '', languages: '', interests: '', notes: '' });
 function fixDesign(d) { return d?.tpl ? d : { tpl: 'navy', color: d?.color && d.color !== '#1240e0' ? d.color : '', photo: d?.photo ?? true }; }
+const cleanUrl = u => { const x = new URL(u); x.hash = ''; for (const k of [...x.searchParams.keys()]) if (/^(utm_|gclid|fbclid|trk|tracking|refId|sid|email|token)/i.test(k)) x.searchParams.delete(k); return x.href; };
+
+/* ---------- Links aus einer CSV-Datei ---------- */
+// Zerlegt CSV mit Anführungszeichen; Trennzeichen ist das häufigste der ersten Zeile, ohne eines bleibt die Zeile ganz.
+function csvRows(t) {
+  t = t.replace(/^\uFEFF/, ''); let sep = t.match(/^sep=(.)\r?\n/i); if (sep) { t = t.slice(sep[0].length); sep = sep[1]; }
+  const first = t.trimStart().split(/\r?\n/)[0].replace(/"[^"]*"/g, ''), count = c => first.split(c).length;
+  sep ??= [';', '\t', ','].filter(c => count(c) > 1).sort((a, b) => count(b) - count(a))[0];
+  const rows = []; let row = [], cell = '', q = false; const next = () => { row.push(cell.trim()); cell = ''; }, end = () => { next(); if (row.some(Boolean)) rows.push(row); row = []; };
+  for (let i = 0; i < t.length; i++) { const c = t[i];
+    if (q) { if (c !== '"') cell += c; else if (t[i + 1] === '"') { cell += c; i++; } else q = false; }
+    else if (c === '"' && !cell.trim()) { q = true; cell = ''; } else if (c === sep) next(); else if (c === '\n' || c === '\r') end(); else cell += c; }
+  end(); return rows;
+}
+const asUrl = v => { v = S(v); if (/^www\./i.test(v)) v = 'https://' + v; try { const u = new URL(v); return /^https?:$/.test(u.protocol) && u.hostname.includes('.') ? u.href : ''; } catch { return ''; } };
+// known: Links, die es schon gibt. Liefert neue Links und wie viele Zeilen wegfallen.
+function readLinks(text, known = []) {
+  const rows = csvRows(text), key = u => { try { return cleanUrl(u); } catch { return ''; } }, seen = new Set(known.map(key)), out = { links: [], double: 0, bad: 0 };
+  const head = rows.length && !rows[0].some(asUrl) ? rows.shift() : [], col = [/^(link|url)s?$/i, /(anzeige|stelle|job).*(link|url)|(link|url).*(anzeige|stelle|job)/i, /link(?!ed)|url/i].map(r => head.findIndex(h => r.test(h))).find(i => i >= 0) ?? -1;
+  for (const r of rows) { const u = col >= 0 ? asUrl(r[col]) : r.map(asUrl).find(Boolean); if (!u) out.bad++; else if (seen.has(key(u))) out.double++; else { seen.add(key(u)); out.links.push(u); } }
+  return out;
+}
 
 // ask(prompt, { webSearch, signal }) liefert das JSON von Claude.
 const Generate = (ask, { server = false } = {}) => {
 /* ---------- Schritt 1: Anzeige finden ---------- */
 const JOBSHAPE = `{"confidence":"exact|likely|none","title":"","company":"","location":"","address":"Postanschrift des Arbeitgebers, Zeilen mit \\n","contact":"Ansprechperson mit Herr/Frau nur falls so genannt","ref":"Kennziffer","start":"","lang":"de|en","tasks":[""],"requirements":[""],"about":"1-2 Sätze zum Arbeitgeber","asks":"was die Bewerbung enthalten soll, z. B. Gehaltswunsch","sources":["https://..."]}`;
-const cleanUrl = u => { const x = new URL(u); x.hash = ''; for (const k of [...x.searchParams.keys()]) if (/^(utm_|gclid|fbclid|trk|tracking|refId|sid|email|token)/i.test(k)) x.searchParams.delete(k); return x.href; };
 const findJob = (url, signal) => ask(`Finde die Stellenanzeige zu diesem Link: ${cleanUrl(url)}
 
 ${server ? 'Öffne zuerst die Seite selbst mit web_fetch. Zeigt sie die Anzeige, ist das "exact". Geht das nicht: ' : 'Du kannst die Seite nicht direkt öffnen. '}Suche im Web nach der vollständigen Adresse, der Anzeigennummer und den Wörtern aus dem Pfad, und suche dieselbe Anzeige auch auf der Karriereseite des Arbeitgebers.
@@ -81,5 +102,5 @@ async function create({ p, profile = 'profile', link = '', text = '', design, si
 }
 return { create, facts, RULES, langRule };
 };
-globalThis.Generate = Object.assign(Generate, { S, Arr, lines, KINDS, emptyProfile, fixDesign });
+globalThis.Generate = Object.assign(Generate, { S, Arr, lines, KINDS, emptyProfile, fixDesign, cleanUrl, readLinks });
 }

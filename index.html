@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="style.css">
 </head><body>
 <header class="band">
-  <div class="top"><h1>Bewerbungsapp</h1><button id="openProfile" type="button" class="ghost">Mein Profil</button></div>
+  <div class="top"><h1>Bewerbungsapp</h1><div><button id="openHist" type="button" class="ghost">Historie</button><button id="openProfile" type="button" class="ghost">Mein Profil</button></div></div>
   <form id="go" novalidate>
     <label for="link">Link zur Stellenanzeige</label>
     <div class="linkrow"><input id="link" type="url" inputmode="url" placeholder="https://…" autocomplete="off"><button id="start" class="white">Bewerbung erstellen</button></div>
@@ -17,7 +17,7 @@
       <textarea id="jobText" rows="6" placeholder="Auf der Anzeige alles markieren (Strg+A), kopieren (Strg+C) und hier einfügen (Strg+V)"></textarea>
     </div>
     <div id="useBox" hidden><label for="useProfile">Profil für neue Bewerbungen</label><select id="useProfile"></select></div>
-    <button type="button" id="togglePaste" class="link">Stattdessen Anzeigentext einfügen</button>
+    <button type="button" id="togglePaste" class="link">Stattdessen Anzeigentext einfügen</button> <button type="button" id="openBatch" class="link">Mehrere Stellen aus einer CSV-Datei</button>
   </form>
   <div id="setup" hidden><p><b>Einmalig vorab:</b> Lebenslauf hochladen, damit die App weiß, wer du bist.</p><label class="btn white file">Lebenslauf hochladen<input type="file" id="cvQuick" accept=".pdf,.docx,.txt,.md,image/jpeg,image/png,image/webp"></label></div>
   <div id="run" hidden><ol id="steps"></ol><button type="button" id="stop" class="ghost">Abbrechen</button></div>
@@ -37,7 +37,8 @@
   <div class="work">
     <div><p id="demoNote" class="note">Beispiel mit erfundener Person. Klick in einen Text, um ihn zu ändern.</p><div class="stage"><article id="sheet" class="sheet live"></article></div></div>
     <aside>
-      <section id="appsBox"><h2><label for="apps">Bewerbung</label></h2><select id="apps"></select><p id="jobInfo"></p><div id="src"></div><button type="button" id="del" class="quiet">Diese Bewerbung löschen</button></section>
+      <section id="appsBox"><h2><label for="apps">Bewerbung</label></h2><select id="apps"></select><p id="jobInfo"></p><div id="src"></div>
+        <label for="status">Stand<select id="status"></select></label><button type="button" id="del" class="quiet">Diese Bewerbung löschen</button></section>
       <section><h2>Umschreiben lassen</h2><div class="chips" id="presets"></div>
         <label for="wish">Eigener Wunsch</label><textarea id="wish" rows="2" placeholder="z. B. Erwähne, dass ich ab März umziehen kann"></textarea>
         <button type="button" id="rewrite">Umschreiben</button><p id="lenNote" class="warn" hidden>Das Anschreiben braucht mehr als eine Seite. „Kürzer“ hilft.</p>
@@ -62,6 +63,20 @@
   <div class="dfoot" id="pFoot"><button id="pSave" value="save" class="blue">Profil speichern</button></div>
   <div class="dfoot ask" id="pAsk" role="alert" hidden><b id="pAskText"></b><span><button type="button" id="pAskSave" class="blue">Speichern</button> <button type="button" id="pAskBack">Weiter bearbeiten</button> <button type="button" id="pAskDrop" class="quiet">Verwerfen</button></span></div>
 </form></dialog>
+<dialog id="hist" aria-labelledby="hTitle">
+  <div class="dhead"><h2 id="hTitle">Historie</h2><button type="button" id="hClose" class="quiet">Schließen</button></div>
+  <p>Alle Bewerbungen bleiben hier gespeichert, bis du sie löschst.</p>
+  <div class="grid"><label for="hFind">Suchen<input id="hFind" type="search" placeholder="Firma, Stelle, Notiz"></label><label for="hStatus">Stand<select id="hStatus"></select></label></div>
+  <p id="hCount" role="status"></p><ul id="hList" class="rows"></ul>
+  <div class="dfoot"><button type="button" id="hCsv">Liste als CSV speichern</button></div>
+</dialog>
+<dialog id="batch" aria-labelledby="bTitle">
+  <div class="dhead"><h2 id="bTitle">Mehrere Stellen auf einmal</h2><button type="button" id="bClose" class="quiet">Schließen</button></div>
+  <p>Eine CSV-Datei mit einem Link je Zeile. Weitere Spalten stören nicht. Die Anzeigen werden nacheinander bearbeitet, das dauert je Stelle ein paar Minuten. Lass diese Seite so lange offen. Schließt du sie, geht es später mit „Fortsetzen“ weiter.</p>
+  <div class="two"><label class="btn file blue" id="bPick">CSV-Datei wählen<input type="file" id="bFile" accept=".csv,.txt,.tsv,text/csv"></label><label for="bProfile" id="bUse">Profil<select id="bProfile"></select></label></div>
+  <p id="bMsg" role="status"></p><p id="bCount"></p><ul id="bList" class="rows"></ul>
+  <div class="dfoot" id="bFoot"><span class="two"><button type="button" id="bGo" class="blue"></button><button type="button" id="bRetry">Fehlgeschlagene noch einmal</button></span><button type="button" id="bClear" class="quiet">Liste leeren</button></div>
+</dialog>
 <div id="press" aria-hidden="true"></div>
 <div id="toast" role="status" hidden><span></span><button type="button">Rückgängig</button></div>
 <script src="templates.js"></script><script src="export.js"></script><script src="generate.js"></script><script src="app.js"></script>
