@@ -209,7 +209,7 @@ $('word').onclick = e => dl(e.target, () => Export.word(A, photo()), fname('Bewe
 
 /* ---------- Profil ---------- */
 // L: Entwurf aller Profile, D: das gezeigte. Erst „Speichern“ übernimmt, auch gelöschte.
-const dlg = $('profile'); let D = null, L = [], cur = '';
+const dlg = $('profile'); let D = null, L = [], cur = '', reading = false;
 const fld = (id, l, v, rows) => `<label for="${id}">${l}${rows ? `<textarea id="${id}" rows="${rows}">${esc(v)}</textarea>` : `<input id="${id}" value="${esc(v)}">`}</label>`;
 function drawProfile() {
   $('pPick').innerHTML = L.map(p => `<option value="${esc(p.id)}">${esc(pLabel(p.data))}</option>`).join(''); $('pPick').value = cur; $('pDel').hidden = L.length < 2; $('pNew').disabled = $('pCopy').disabled = L.length >= 20;
@@ -222,7 +222,7 @@ function readProfile() { D.label = $('p-label').value.trim(); for (const [k] of 
 function pick(id) { cur = id; D = L.find(p => p.id === id).data; drawProfile(); }
 function openProfile(draft) {
   L = clone(draft?.list || profiles); if (!L.length) L = [{ id: 'profile', data: emptyProfile() }];
-  $('pMsg').textContent = ''; pick(L.some(p => p.id === (draft?.cur || active)) ? draft?.cur || active : L[0].id); if (!dlg.open) dlg.showModal();
+  askClose(false); $('pMsg').textContent = ''; pick(L.some(p => p.id === (draft?.cur || active)) ? draft?.cur || active : L[0].id); if (!dlg.open) dlg.showModal();
 }
 function problem() { if (!D.name) { $('pMsg').textContent = 'Der Name fehlt noch.'; $('p-name').focus(); return true; } if (!D.stations.length && !D.skills) { $('pMsg').textContent = 'Füge mindestens eine Station oder eine Kenntnis hinzu.'; $('pMsg').scrollIntoView({ block: 'center' }); return true; } }
 $('pPick').onchange = e => { const to = e.target.value; readProfile(); if (ctl || problem()) return $('pPick').value = cur; $('pMsg').textContent = ''; pick(to); };
@@ -230,9 +230,23 @@ $('p-label').oninput = e => { $('pPick').selectedOptions[0].textContent = pLabel
 const addProfile = data => { const id = 'profile-' + Date.now().toString(36); L.push({ id, data }); pick(id); $('p-label').focus(); };
 $('pNew').onclick = () => { readProfile(); if (!ctl && !problem()) { addProfile(emptyProfile()); $('pMsg').textContent = 'Neues Profil: Lies einen Lebenslauf ein oder fülle die Felder aus.'; } };
 $('pCopy').onclick = () => { readProfile(); if (!ctl && !problem()) { addProfile({ ...clone(D), label: pLabel(D) + ' (Kopie)' }); $('pMsg').textContent = 'Kopie angelegt. Gib ihr eine eigene Bezeichnung.'; } };
-$('pDel').onclick = () => { if (ctl) return; const n = pLabel(D); L = L.filter(p => p.id !== cur); pick(L[0].id); $('pMsg').textContent = `„${n}“ wird beim Speichern gelöscht. „Schließen“ verwirft das.`; };
-$('openProfile').onclick = () => openProfile(); $('pClose').onclick = () => { waitProfile = false; dlg.close(); };
-dlg.addEventListener('cancel', () => waitProfile = false);
+$('pDel').onclick = () => { if (ctl) return; const n = pLabel(D); L = L.filter(p => p.id !== cur); pick(L[0].id); $('pMsg').textContent = `„${n}“ wird beim Speichern gelöscht. Soll es bleiben, schließ das Fenster und wähle „Verwerfen“.`; };
+$('openProfile').onclick = () => openProfile(); 
+// Schließen verwirft Ungespeichertes nur nach Rückfrage. Verglichen wird, was im Formular steht, mit dem gespeicherten Stand.
+const plain = l => JSON.stringify(l.map(({ id, data: d }) => [id, S(d.label), S(d.photo), ...[...FIELDS, ...MORE].map(([k]) => S(d[k])), d.stations.map(s => ['kind', 'period', 'title', 'org', 'text'].map(k => S(s[k])))]));
+const unsaved = () => { readProfile(); return plain(L) !== plain(profiles.length ? profiles : [{ id: 'profile', data: emptyProfile() }]); };
+function askClose(on) { $('pAsk').hidden = !on; $('pFoot').hidden = on; }
+function closeProfile() { waitProfile = false; if (reading) ctl?.abort(); askClose(false); dlg.close(); }
+function tryClose() {
+  if (!reading && !unsaved()) return closeProfile();
+  $('pAskText').textContent = reading ? 'Der Lebenslauf wird noch gelesen.' : 'Dein Profil ist noch nicht gespeichert.'; $('pAskSave').hidden = reading; askClose(true); $(reading ? 'pAskBack' : 'pAskSave').focus();
+}
+$('pClose').onclick = tryClose; $('pAskDrop').onclick = closeProfile; $('pAskBack').onclick = () => { askClose(false); $('pClose').focus(); };
+$('pAskSave').onclick = () => { askClose(false); $('pForm').requestSubmit($('pSave')); };
+$('pForm').addEventListener('input', () => askClose(false));
+// Escape vorab abfangen: Beim zweiten Mal ließe sich „cancel“ nicht mehr verhindern. „cancel“ kommt auch von Dateifeldern und der Zurück-Geste.
+dlg.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); tryClose(); } });
+dlg.addEventListener('cancel', e => { if (e.target === dlg) { e.preventDefault(); tryClose(); } });
 $('addStation').onclick = () => { readProfile(); D.stations.unshift({ kind: 'work', period: '', title: '', org: '', text: '' }); drawProfile(); $('s0-period').focus(); };
 $('pStations').onclick = e => { const i = e.target.dataset.i; if (i) { readProfile(); D.stations.splice(+i, 1); drawProfile(); } };
 $('photoDel').onclick = () => { readProfile(); D.photo = ''; drawProfile(); };
@@ -251,7 +265,7 @@ $('photoFile').onchange = async e => {
   catch { $('pMsg').textContent = 'Dieses Bild lässt sich nicht öffnen. Nimm JPG oder PNG.'; }
 };
 async function importCV(f) {
-  if (!f || ctl) return; if (!dlg.open) openProfile(); else readProfile(); const m = $('pMsg'); m.textContent = 'Lebenslauf wird gelesen. Das dauert meist unter einer Minute.'; busy(true); $('run').hidden = true; $('pSave').disabled = true;
+  if (!f || ctl) return; if (!dlg.open) openProfile(); else readProfile(); const m = $('pMsg'); m.textContent = 'Lebenslauf wird gelesen. Das dauert meist unter einer Minute.'; busy(true); $('run').hidden = true; $('pSave').disabled = true; reading = true; askClose(false);
   const target = D;
   try {
     const r = await Export.read(f);
@@ -263,7 +277,7 @@ ${r.images ? 'Der Lebenslauf liegt als Bild bei.' : `<lebenslauf>\n${r.text.slic
     for (const k of ['name', 'headline', 'street', 'city', 'phone', 'email', 'web', 'birth', 'skills', 'languages', 'interests']) if (txt(j?.[k])) D[k] = txt(j[k]);
     const st = Arr(j?.stations).map(s => ({ kind: KINDS[s?.kind] ? s.kind : 'work', period: S(s?.period), title: S(s?.title), org: S(s?.org), text: txt(s?.text) })).filter(s => s.title || s.org); if (st.length) D.stations = st;
     drawProfile(); m.textContent = st.length || D.skills ? `${st.length} Stationen übernommen. Prüfe die Angaben und speichere dann.` : 'In der Datei war kein Lebenslauf zu erkennen. Du kannst die Felder von Hand ausfüllen.';
-  } catch (e) { if (e?.code !== 'cancelled') m.textContent = errText(e); } finally { busy(false); $('pSave').disabled = false; }
+  } catch (e) { if (e?.code !== 'cancelled') m.textContent = errText(e); } finally { busy(false); $('pSave').disabled = reading = false; askClose(false); }
 }
 for (const i of ['cvFile', 'cvQuick']) $(i).onchange = e => { const f = e.target.files[0]; e.target.value = ''; importCV(f); };
 
