@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8">
+<title>Bewerbungsapp</title>
+<meta name="claude:search" content="Eine Bewerbungsapp auf Deutsch: Link zur Stellenanzeige eingeben, dann entstehen Deckblatt, Anschreiben und Lebenslauf. Alle Texte sind direkt auf der Seite editierbar und lassen sich als PDF oder Word speichern. Zehn Designvorlagen als Miniaturen zur Auswahl, darunter das A4-Blatt. Auch: Bewerbungsgenerator, CV builder, cover letter generator.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@600&display=swap">
+<link rel="stylesheet" href="doc.css">
+<link rel="stylesheet" href="style.css">
+</head><body>
+<header class="band">
+  <div class="top"><h1>Bewerbungsapp</h1><button id="openProfile" type="button" class="ghost">Mein Profil</button></div>
+  <form id="go" novalidate>
+    <label for="link">Link zur Stellenanzeige</label>
+    <div class="linkrow"><input id="link" type="url" inputmode="url" placeholder="https://…" autocomplete="off"><button id="start" class="white">Bewerbung erstellen</button></div>
+    <div id="pasteBox" hidden>
+      <label for="jobText" id="pasteLabel">Anzeigentext einfügen</label>
+      <textarea id="jobText" rows="6" placeholder="Auf der Anzeige alles markieren (Strg+A), kopieren (Strg+C) und hier einfügen (Strg+V)"></textarea>
+    </div>
+    <button type="button" id="togglePaste" class="link">Stattdessen Anzeigentext einfügen</button>
+  </form>
+  <div id="setup" hidden><p><b>Einmalig vorab:</b> Lebenslauf hochladen, damit die App weiß, wer du bist.</p><label class="btn white file">Lebenslauf hochladen<input type="file" id="cvQuick" accept=".pdf,.docx,.txt,.md,image/jpeg,image/png,image/webp"></label></div>
+  <div id="run" hidden><ol id="steps"></ol><button type="button" id="stop" class="ghost">Abbrechen</button></div>
+  <p id="msg" role="status" hidden></p>
+</header>
+<div class="galwrap"><h2 id="galT">Vorlage wählen</h2><div id="gallery" role="group" aria-labelledby="galT"></div></div>
+<main id="work">
+  <div class="bar">
+    <div class="tabs" role="tablist" aria-label="Dokument">
+      <button role="tab" id="tab-cover" data-tab="cover">Deckblatt</button>
+      <button role="tab" id="tab-letter" data-tab="letter">Anschreiben</button>
+      <button role="tab" id="tab-cv" data-tab="cv">Lebenslauf</button>
+    </div>
+    <div class="acts"><span id="pages"></span><button id="undo" type="button" class="ico" aria-label="Rückgängig" title="Rückgängig"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7H4V2M4 7a9 9 0 1 1-1 8"/></svg></button><button id="redo" type="button" class="ico" aria-label="Wiederholen" title="Wiederholen"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 7h5V2M20 7a9 9 0 1 0 1 8"/></svg></button></div>
+    <div class="acts"><button id="pdfAll" type="button" class="blue">PDF komplett</button><button id="pdfOne" type="button">Nur dieses PDF</button><button id="word" type="button">Word</button></div>
+  </div>
+  <div class="work">
+    <div><p id="demoNote" class="note">Beispiel mit erfundener Person. Klick in einen Text, um ihn zu ändern.</p><div class="stage"><article id="sheet" class="sheet live"></article></div></div>
+    <aside>
+      <section id="appsBox"><h2><label for="apps">Bewerbung</label></h2><select id="apps"></select><p id="jobInfo"></p><div id="src"></div><button type="button" id="del" class="quiet">Diese Bewerbung löschen</button></section>
+      <section><h2>Umschreiben lassen</h2><div class="chips" id="presets"></div>
+        <label for="wish">Eigener Wunsch</label><textarea id="wish" rows="2" placeholder="z. B. Erwähne, dass ich ab März umziehen kann"></textarea>
+        <button type="button" id="rewrite">Umschreiben</button><p id="lenNote" class="warn" hidden>Das Anschreiben braucht mehr als eine Seite. „Kürzer“ hilft.</p>
+        <button type="button" id="copyLetter" class="quiet">Anschreiben als Text kopieren</button></section>
+      <section><h2>Farbe und Foto</h2><div class="sw" id="colors"></div>
+        <label class="check"><input type="checkbox" id="showPhoto"> Foto zeigen</label></section>
+      <section id="fitBox"><h2>Passt das Profil?</h2><ul id="fit"></ul></section>
+    </aside>
+  </div>
+</main>
+<dialog id="profile" aria-labelledby="pTitle"><form id="pForm" method="dialog">
+  <div class="dhead"><h2 id="pTitle">Mein Profil</h2><button type="button" id="pClose" class="quiet">Schließen</button></div>
+  <p>Aus diesen Angaben entstehen alle Bewerbungen. Gespeichert wird privat unter deinem Konto. Zum Schreiben gehen Werdegang und Kenntnisse an Claude, ohne Adresse, Telefon und Foto; ein hochgeladener Lebenslauf wird einmal ganz gelesen.</p>
+  <div class="two"><label class="btn file blue">Lebenslauf einlesen<input type="file" id="cvFile" accept=".pdf,.docx,.txt,.md,image/jpeg,image/png,image/webp"></label>
+  <span class="photo"><img id="pPhoto" alt="Bewerbungsfoto" hidden><label class="btn file">Foto wählen<input type="file" id="photoFile" accept="image/jpeg,image/png,image/webp"></label><button type="button" id="photoDel" class="quiet" hidden>Foto entfernen</button></span></div>
+  <p id="pMsg" role="status"></p>
+  <div id="pFields" class="grid"></div>
+  <h3>Stationen</h3><p>Neueste zuerst. Aufgaben: eine pro Zeile.</p><div id="pStations"></div><button type="button" id="addStation">Station hinzufügen</button>
+  <div id="pMore"></div>
+  <div class="dfoot"><button id="pSave" value="save" class="blue">Profil speichern</button></div>
+</form></dialog>
+<div id="press" aria-hidden="true"></div>
+<div id="toast" role="status" hidden><span></span><button type="button">Rückgängig</button></div>
+<script src="templates.js"></script><script src="export.js"></script><script src="app.js"></script>
+</body></html>
