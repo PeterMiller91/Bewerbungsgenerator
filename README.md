@@ -23,7 +23,7 @@ Ohne API-Schlüssel geht alles außer dem automatischen Schreiben und Einlesen.
 Nötig ist ein Anbieter, der Docker-Container **mit dauerhaftem Speicher** und HTTPS betreibt. Reine Webspace- oder Functions-Angebote reichen nicht.
 
 1. Repository als Docker-Dienst anlegen (`Dockerfile` ist dabei).
-2. Dauerhaften Speicher unter `/data` einhängen, beschreibbar für Benutzer-ID 1000. Ohne ihn sind nach jedem Neustart alle Konten weg.
+2. Dauerhaften Speicher unter `/data` einhängen, beschreibbar für Benutzer-ID 1000 (bei Railway stattdessen `RAILWAY_RUN_UID=0` setzen). Ohne ihn sind nach jedem Neustart alle Konten weg.
 3. Variablen setzen: `ANTHROPIC_API_KEY`, `PUBLIC_URL` (die genaue `https://`-Adresse), `TRUST_PROXY=1`, wenn genau ein Proxy davor steht.
 4. Starten und den Einrichtungscode aus dem Protokoll verwenden.
 
