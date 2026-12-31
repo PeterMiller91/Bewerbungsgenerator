@@ -100,7 +100,8 @@ test('Vorhandene Admins werden beim Umstieg einmal auf unbegrenzt gesetzt', t =>
 });
 
 test('Links aus CSV-Dateien', () => {
-  const { readLinks } = globalThis.Generate, L = (t, k) => readLinks(t, k);
+  const { readLinks } = globalThis.Generate, L = (t, k) => { const { names, ...r } = readLinks(t, k); assert.equal(names.length, r.links.length); return r; };
+  assert.deepEqual(readLinks('Firma;Stelle;Link\nMuseum;Leitung;https://jobs.de/9').names, [{ title: 'Leitung', company: 'Museum' }]);
   assert.deepEqual(L('\uFEFFFirma;Webseite;Link\r\n"Muster; Söhne";https://muster.de;https://jobs.de/1\r\nB;https://b.de;\r\n'), { links: ['https://jobs.de/1'], double: 0, bad: 1 });
   assert.deepEqual(L('https://jobs.de/1\nhttps://jobs.de/1?utm_source=x\n\nwww.jobs.de/2\nkein link\njavascript:alert(1)', ['https://jobs.de/3']), { links: ['https://jobs.de/1', 'https://www.jobs.de/2'], double: 1, bad: 2 });
   assert.deepEqual(L('Link\nhttps://jobs.de/a,12.html\n').links, ['https://jobs.de/a,12.html']); assert.deepEqual(L('a,"https://jobs.de/a,1"\nb,"https://jobs.de/2"', ['https://jobs.de/2#x', '']), { links: ['https://jobs.de/a,1'], double: 1, bad: 0 });
