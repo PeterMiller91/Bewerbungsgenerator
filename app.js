@@ -62,7 +62,7 @@ let toastT; function toast(t, undo) { clearTimeout(toastT); const e = $('toast')
 const ERR = { not_granted: 'Claude ist für diese Seite nicht freigegeben. Lade die Seite neu und erlaube den Zugriff.', sampling_disabled: 'Claude ist für dieses Konto nicht verfügbar.', rate_limited: 'Gerade zu viele Anfragen oder dein Claude-Limit ist erreicht. Versuch es später noch einmal.', session_expired: 'Bitte melde dich neu bei Claude an.', refused: 'Claude hat diese Anfrage abgelehnt. Ändere den Text und versuch es erneut.', invalid_json: 'Die Antwort war unvollständig. Versuch es noch einmal.', image_rejected: 'Das Bild konnte nicht gelesen werden. Nimm eine andere Datei.', prompt_too_large: 'Der Text ist zu lang. Kürze ihn und versuch es erneut.' };
 const errText = e => ERR[e?.code] || (e instanceof Error && e.message) || 'Verbindung unterbrochen. Versuch es noch einmal.';
 const ask = async (prompt, o = {}) => { if (!sample) sample = await window.claude?.use('sample'); if (!sample) throw Error('Claude ist hier nicht verfügbar. Öffne die Seite in deinem Claude-Konto.'); return sample.json(prompt, { cache: false, ...o }); };
-const { create, facts, RULES, langRule } = Generate(ask, { server: !!window.claude?.server });
+const { create, read: readAd, facts, RULES, langRule } = Generate(ask, { server: !!window.claude?.server });
 
 /* ---------- Dokumente zeichnen ---------- */
 const KS = ['cover', 'letter', 'cv'], myPhoto = () => isDemo() ? '' : profileOf(A).photo;
@@ -196,67 +196,113 @@ const cell = v => '"' + S(v).replace(/^(?=[=+\-@\t\r])/, "'").replace(/"/g, '""'
 $('hCsv').onclick = e => dl(e.target, () => new Blob(['\uFEFF' + [['Firma', 'Stelle', 'Ort', 'Stand', 'Erstellt', 'Beworben am', 'Notiz', 'Link'], ...found().map(a => [a.job.company, a.job.title, a.job.location, STATUS[a.status || 'entwurf'], new Date(a.created).toLocaleDateString('de-DE'), a.applied, a.note, a.link])].map(r => r.map(cell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' }), 'Bewerbungen.csv');
 
 /* ---------- Stapel aus einer CSV-Datei ---------- */
-// B wird gespeichert, damit ein Stapel nach dem Schließen weitergehen kann. state je Link: offen, fertig, pruefen, fehler.
-const bdlg = $('batch'), BSTATE = { offen: 'wartet', fertig: 'fertig', pruefen: 'bitte prüfen', fehler: 'nicht erstellt' }, MAXBATCH = 500;
-let B = { items: [], profile: '' }, bctl = null, bNow = null;
+// B wird gespeichert, damit ein Stapel nach dem Schließen weitergehen kann. Je Link: state (offen, fertig, pruefen, fehler), off (abgewählt), job (gelesene Anzeige).
+const bdlg = $('batch'), BSTATE = { offen: 'noch nicht gelesen', fertig: 'Bewerbung fertig', pruefen: 'bitte prüfen', fehler: 'nicht erstellt' }, MAXBATCH = 500, UNSURE = 'Nicht sicher dieselbe Anzeige. Bitte vergleichen.';
+let B = { items: [], profile: '' }, bctl = null, bNow = null, bMode = '';
 const saveB = () => B.items.length ? store.put('batch', B, 0) : store.del('batch'), host = u => { try { return new URL(u).hostname.replace('www.', ''); } catch { return u; } };
-const num = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const num = (n, one, many) => `${n} ${n === 1 ? one : many}`, isOpen = i => i.state === 'offen', chosen = i => isOpen(i) && !i.off, need = i => i.job ? 2 : 3;
+const appOf = it => apps.find(a => a.id === it.app), bTag = it => it === bNow ? ['', bMode === 'read' ? 'wird gelesen …' : 'wird erstellt …'] : isOpen(it) && it.job ? it.job.confidence === 'likely' ? ['pruefen', 'bitte prüfen'] : ['', 'Anzeige gelesen'] : [it.state, BSTATE[it.state]];
+function drawBar() {
+  const n = s => B.items.filter(i => i.state === s).length, open = B.items.filter(isOpen), sel = open.filter(chosen), all = B.items.length, done = all - open.length, unread = sel.filter(i => !i.job).length;
+  $('openBatch').textContent = bctl ? bMode === 'read' ? 'Anzeigen werden gelesen …' : `Stapel läuft: noch ${sel.length} offen` : sel.length ? `Stapel fortsetzen: noch ${sel.length} offen` : 'Mehrere Stellen aus einer CSV-Datei';
+  $('bCount').textContent = done ? `${done} von ${all} erledigt${n('pruefen') ? `, ${n('pruefen')} bitte prüfen` : ''}${n('fehler') ? `, ${n('fehler')} nicht erstellt` : ''}.` : ''; $('bCount').hidden = !done;
+  $('bBar').hidden = !open.length; $('bSum').textContent = `${sel.length} von ${open.length} ausgewählt`; $('bAll').checked = sel.length === open.length; $('bAll').indeterminate = !!sel.length && sel.length < open.length;
+  $('bRead').hidden = !!bctl || !unread; $('bRead').textContent = num(unread, 'ausgewählte Anzeige', 'ausgewählte Anzeigen') + ' lesen';
+  $('bFoot').hidden = !all; $('bGo').hidden = !bctl && !open.length; $('bGo').disabled = !bctl && !sel.length; $('bGo').textContent = bctl ? 'Anhalten' : num(sel.length, 'Bewerbung', 'Bewerbungen') + ' erstellen';
+  $('bCost').textContent = sel.length ? `etwa ${sel.reduce((s, i) => s + need(i), 0)} Claude-Anfragen` : ''; $('bRetry').hidden = !!bctl || !n('fehler'); $('bClear').hidden = !!bctl; $('bFile').disabled = !!bctl; $('bPick').hidden = !!bctl;
+}
+const bName = it => { const j = appOf(it)?.job || it.job; return j ? [j.title, [j.company, j.location]] : [it.title || it.company || host(it.link), it.title && it.company ? [it.company] : [it.link.replace(/^https?:\/\/(www\.)?/, '')]]; };
 function drawBatch() {
-  const n = s => B.items.filter(i => i.state === s).length, open = n('offen'), all = B.items.length, done = all - open;
-  $('openBatch').textContent = bctl ? `Stapel läuft: ${done} von ${all} erledigt` : open ? `Stapel fortsetzen: noch ${open} offen` : 'Mehrere Stellen aus einer CSV-Datei';
   $('bUse').hidden = profiles.length < 2; $('bProfile').innerHTML = profiles.map(p => `<option value="${esc(p.id)}">${esc(pLabel(p.data))}</option>`).join(''); $('bProfile').value = profiles.some(p => p.id === B.profile) ? B.profile : active; $('bProfile').disabled = !!bctl;
-  $('bCount').textContent = all ? `${done} von ${all} erledigt${n('pruefen') ? `, ${n('pruefen')} bitte prüfen` : ''}${n('fehler') ? `, ${n('fehler')} nicht erstellt` : ''}.${open ? ` Für den Rest braucht es etwa ${open * 3} Claude-Anfragen.` : ''}` : '';
-  $('bFoot').hidden = !all; $('bGo').hidden = !bctl && !open; $('bGo').textContent = bctl ? 'Anhalten' : done ? 'Fortsetzen' : `${num(open, 'Bewerbung', 'Bewerbungen')} erstellen`; $('bRetry').hidden = !!bctl || !n('fehler'); $('bClear').hidden = !!bctl; $('bFile').disabled = !!bctl; $('bPick').hidden = !!bctl;
-  $('bList').innerHTML = B.items.map((it, i) => { const a = apps.find(a => a.id === it.app), run = it === bNow; return `<li><div><b>${esc(a ? aName(a) : host(it.link))}</b><small>${esc(it.msg || it.link)}</small></div><div class="do"><span class="tag ${it.state}">${run ? 'wird erstellt …' : BSTATE[it.state]}</span>${a ? `<button type="button" data-open="${i}">Öffnen</button>` : it.state === 'fehler' ? `<button type="button" data-text="${i}">Text einfügen</button>` : ''}<a href="${esc(it.link)}" target="_blank" rel="noopener">Anzeige</a>${run ? '' : `<button type="button" data-drop="${i}" class="quiet">Entfernen</button>`}</div></li>`; }).join('');
+  const f = document.activeElement, at = f?.closest('.tile')?.dataset.i, tag = f?.tagName; drawBar();
+  $('bList').innerHTML = B.items.map((it, i) => { const [t, sub] = bName(it), [c, l] = bTag(it), o = isOpen(it); return `<div class="tile ${o ? it.off ? 'no' : 'on' : ''} ${it === pvItem && pvPin ? 'open' : ''}" data-i="${i}">${o ? `<label><input type="checkbox" aria-label="${esc(t)} auswählen" ${it.off ? '' : 'checked'}></label>` : '<span></span>'}<button type="button"><b>${esc(t)}</b><small>${esc(sub.filter(Boolean).join(', ').slice(0, 90))}</small><span class="tag ${c}">${l}</span></button></div>`; }).join('');
+  if (at) $('bList').children[at]?.querySelector(tag)?.focus({ preventScroll: true });
+  if (pvItem) B.items.includes(pvItem) ? showPv(pvItem) : hidePv();
 }
 const bSay = t => { $('bMsg').textContent = t; };
+
+/* Vorschau: beim Überfahren, Klick hält sie fest */
+let pvItem = null, pvPin = false, pvHtml = '', pvT;
+function showPv(it) {
+  const pv = $('pv'), tile = $('bList').children[B.items.indexOf(it)], a = appOf(it), j = a?.job || it.job, [t, sub] = bName(it), run = it === bNow, list = (h, l) => Arr(l).length ? `<h4>${h}</h4><ul>${l.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '', dis = bctl ? 'disabled' : ''; if (!tile) return;
+  const html = `<button type="button" class="quiet x" data-pv="close">Schließen</button><h3>${esc(t)}</h3><p class="m">${esc([...sub, j?.start && 'Beginn: ' + j.start].filter(Boolean).join(' · '))}</p>`
+    + (it.msg || isOpen(it) && j?.confidence === 'likely' ? `<p>${esc(it.msg || UNSURE)}</p>` : '') + (j ? `${j.about ? `<p>${esc(j.about)}</p>` : ''}${list('Aufgaben', j.tasks)}${list('Anforderungen', j.requirements)}` : isOpen(it) ? run ? '<p>Die Anzeige wird gerade gelesen.</p>' : '<p>Diese Anzeige wurde noch nicht gelesen. Danach stehen hier Beruf, Firma, Aufgaben und Anforderungen.</p>' : '')
+    + `<div class="row">${a ? '<button type="button" class="blue" data-pv="open">Bewerbung öffnen</button>' : isOpen(it) && !j && !run ? `<button type="button" class="blue" data-pv="read" ${dis}>Anzeige lesen</button>` : it.state === 'fehler' || j?.confidence === 'likely' ? '<button type="button" data-pv="text">Text einfügen</button>' : ''}<a href="${esc(it.link)}" target="_blank" rel="noopener">Anzeige öffnen</a>${run ? '' : '<button type="button" class="quiet" data-pv="drop">Entfernen</button>'}</div>`
+    + (isOpen(it) && !j && !run ? '<p class="m">Braucht eine Claude-Anfrage. Sie wird beim Erstellen angerechnet.</p>' : '');
+  pvItem = it; pv.hidden = false; pv.classList.toggle('pin', pvPin); if (html !== pvHtml) { const had = pv.contains(document.activeElement); pv.innerHTML = pvHtml = html; if (had) pv.querySelector('.x').focus({ preventScroll: true }); }
+  const b = tile.getBoundingClientRect(), w = pv.offsetWidth, h = pv.offsetHeight; let x = b.right + 8; if (x + w > innerWidth - 8) x = b.left - w - 8; if (x < 8) x = Math.max(8, innerWidth - w - 8);
+  pv.style.left = x + 'px'; pv.style.top = Math.max(8, Math.min(b.top, innerHeight - h - 8)) + 'px';
+}
+function hidePv() { clearTimeout(pvT); const i = B.items.indexOf(pvItem), back = $('pv').contains(document.activeElement); $('bList').querySelector('.open')?.classList.remove('open'); pvItem = null; pvPin = false; $('pv').hidden = true; if (back) $('bList').children[i]?.querySelector('button').focus(); }
+const tileOf = e => { const b = e.target.closest('.tile>button'); return b && B.items[b.parentNode.dataset.i]; };
+$('bList').addEventListener('click', e => {
+  const it = tileOf(e); if (!it) return; if (pvPin && pvItem === it) return hidePv();
+  hidePv(); pvPin = true; showPv(it); e.target.closest('.tile').classList.add('open'); if (!e.detail) $('pv').querySelector('.x').focus(); // per Tastatur geöffnet
+});
+$('bList').addEventListener('pointerover', e => { const it = tileOf(e); if (e.pointerType !== 'mouse' || pvPin) return; clearTimeout(pvT); if (it) pvT = setTimeout(() => { if (B.items.includes(it)) showPv(it); }, 200); else hidePv(); });
+$('bList').addEventListener('pointerleave', () => { clearTimeout(pvT); if (!pvPin) hidePv(); });
+bdlg.addEventListener('scroll', () => { if (pvItem) pvPin ? showPv(pvItem) : hidePv(); }); addEventListener('resize', () => { if (pvItem) showPv(pvItem); });
+addEventListener('keydown', e => { if (bdlg.open && e.key === 'Escape' && pvItem) { e.preventDefault(); hidePv(); } }); bdlg.addEventListener('close', hidePv);
+$('pv').onclick = e => {
+  const d = e.target.dataset.pv, it = pvItem; if (!d) return;
+  if (d === 'close') hidePv();
+  else if (d === 'open') { const a = appOf(it); if (a) { bdlg.close(); show(a); } }
+  else if (d === 'read') runBatch('read', [it]);
+  else if (d === 'text') { bdlg.close(); $('link').value = it.link; pasteMode(true, 'Öffne die Anzeige, kopiere ihren Text hier hinein und klick auf „Bewerbung erstellen“.'); }
+  else if (d === 'drop' && it !== bNow) { hidePv(); B.items = B.items.filter(i => i !== it); saveB(); drawBatch(); }
+};
+
+/* Auswahl */
+$('bList').addEventListener('change', e => { const t = e.target.closest('.tile'), it = B.items[t.dataset.i]; it.off = !e.target.checked; t.classList.toggle('on', !it.off); t.classList.toggle('no', it.off); saveB(); drawBar(); });
+$('bAll').onchange = e => { for (const i of B.items) if (isOpen(i)) i.off = !e.target.checked; saveB(); drawBatch(); };
+
 // Von Hand nachgeholte Stellen im Stapel abhaken.
-function batchDone(a) { const same = u => { try { return cleanUrl(u); } catch { return ''; } }, it = a.link && B.items.find(i => i !== bNow && i.state !== 'fertig' && i.state !== 'pruefen' && same(i.link) === same(a.link)); if (it) { Object.assign(it, { state: 'fertig', msg: '', app: a.id }); saveB(); } drawBatch(); }
-$('openBatch').onclick = () => { bSay(''); drawBatch(); bdlg.showModal(); }; $('bClose').onclick = () => bdlg.close();
+function batchDone(a) { const same = u => { try { return cleanUrl(u); } catch { return ''; } }, it = a.link && B.items.find(i => i !== bNow && i.state !== 'fertig' && i.state !== 'pruefen' && same(i.link) === same(a.link)); if (it) { Object.assign(it, { state: 'fertig', msg: '', app: a.id }); delete it.job; saveB(); } drawBatch(); }
+$('openBatch').onclick = () => { if (!bctl) bSay(''); drawBatch(); bdlg.showModal(); }; $('bClose').onclick = () => bdlg.close();
 $('bProfile').onchange = e => { B.profile = e.target.value; if (B.items.length) saveB(); };
 $('bFile').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f || bctl) return; if (f.size > 2e6) return bSay('Die Datei ist zu groß. Teile sie auf.');
   let t; const buf = await f.arrayBuffer(); try { t = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { t = new TextDecoder('windows-1252').decode(buf); } // Excel speichert oft so
   const r = readLinks(t, [...apps.map(a => a.link), ...B.items.map(i => i.link)]), room = Math.max(0, MAXBATCH - B.items.length), over = Math.max(0, r.links.length - room), take = r.links.slice(0, room);
-  B.items.push(...take.map(link => ({ link, state: 'offen' }))); if (take.length) saveB(); drawBatch();
+  B.items.push(...take.map((link, i) => ({ link, state: 'offen', ...r.names[i] }))); if (take.length) saveB(); drawBatch();
   bSay([take.length ? `${num(take.length, 'Link', 'Links')} übernommen.` : 'In der Datei war kein neuer Link.', r.double && `${num(r.double, 'Link war', 'Links waren')} doppelt oder schon in der Historie.`, r.bad && `${num(r.bad, 'Zeile', 'Zeilen')} ohne gültigen Link übersprungen.`, over && `${over} über der Grenze von ${MAXBATCH} weggelassen.`].filter(Boolean).join(' '));
 };
-$('bList').onclick = e => {
-  const d = e.target.dataset, it = B.items[d.open ?? d.text ?? d.drop]; if (!it) return;
-  if (d.open) { const a = apps.find(a => a.id === it.app); if (a) { bdlg.close(); show(a); } }
-  else if (d.text) { bdlg.close(); $('link').value = it.link; pasteMode(true, 'Öffne die Anzeige, kopiere ihren Text hier hinein und klick auf „Bewerbung erstellen“.'); }
-  else if (it !== bNow) { B.items.splice(+d.drop, 1); saveB(); drawBatch(); }
-};
-$('bClear').onclick = () => { const old = B; B = { items: [], profile: old.profile }; saveB(); drawBatch(); bSay('Liste geleert. Fertige Bewerbungen bleiben in der Historie.'); };
-$('bRetry').onclick = () => { for (const i of B.items) if (i.state === 'fehler') { i.state = 'offen'; i.msg = ''; } runBatch(); };
-$('bGo').onclick = () => bctl ? bctl.abort() : runBatch();
-async function runBatch() {
-  if (bctl) return; const pid = $('bProfile').value || active, prof = profiles.find(p => p.id === pid)?.data;
-  if (!prof?.name || !prof.stations.length && !prof.skills) return bSay('Fülle zuerst dein Profil aus, dann kann es losgehen.');
-  const me = bctl = new AbortController(), p = clone(prof); B.profile = pid; let row = 0, end = ''; bSay(''); drawBatch(); saveB();
+$('bClear').onclick = () => { hidePv(); B = { items: [], profile: B.profile }; saveB(); drawBatch(); bSay('Liste geleert. Fertige Bewerbungen bleiben in der Historie.'); };
+$('bRetry').onclick = () => { const l = B.items.filter(i => i.state === 'fehler'); for (const i of l) Object.assign(i, { state: 'offen', msg: '', off: false }); runBatch('write', l); };
+$('bRead').onclick = () => runBatch('read', B.items.filter(i => chosen(i) && !i.job));
+$('bGo').onclick = () => bctl ? bctl.abort() : runBatch('write');
+// mode read: nur Anzeigen lesen. write: Bewerbungen schreiben, ohne only alle ausgewählten; an- und abwählen geht auch unterwegs.
+async function runBatch(mode, only) {
+  if (bctl) return; const pid = $('bProfile').value || active, prof = profiles.find(p => p.id === pid)?.data, reading = mode === 'read';
+  if (!reading && (!prof?.name || !prof.stations.length && !prof.skills)) { drawBatch(); return bSay('Fülle zuerst dein Profil aus, dann kann es losgehen.'); }
+  const me = bctl = new AbortController(), p = clone(prof || {}), next = () => B.items.find(i => (!only || only.includes(i)) && (reading ? isOpen(i) && !i.job : chosen(i))); B.profile = pid; bMode = mode; let row = 0, end = '', got = 0; bSay(''); drawBatch(); saveB();
   try {
     sample ??= await window.claude?.use('sample');
     while (!me.signal.aborted) {
-      const it = B.items.find(i => i.state === 'offen'); if (!it) break;
+      if (!next()) break;
       const lim = await sample?.limits(); if (sample && !lim?.webSearch) { end = 'Links lassen sich in dieser Ansicht nicht auslesen.'; break; }
-      if (lim?.left != null && lim.left < 3) { end = 'Angehalten: Das Tageslimit reicht für keine weitere Bewerbung. Morgen kannst du hier fortsetzen.'; break; }
-      if (me.signal.aborted) break;
+      const it = next(); if (!it || me.signal.aborted) break;
+      if (lim?.left != null && lim.left < (reading ? 1 : need(it))) { end = `Angehalten: Das Tageslimit reicht für keine weitere ${reading ? 'Anzeige' : 'Bewerbung'}. Morgen kannst du hier weitermachen.`; break; }
       bNow = it; drawBatch(); const one = new AbortController(), stop = () => one.abort(); me.signal.addEventListener('abort', stop);
       try {
-        const a = await create({ p, profile: pid, link: it.link, design: apps[0]?.design, signal: one.signal }); apps.unshift(a);
-        Object.assign(it, a.job.confidence === 'likely' ? { state: 'pruefen', msg: 'Nicht sicher dieselbe Anzeige. Bitte vergleichen.' } : { state: 'fertig', msg: '' }, { app: a.id }); row = 0;
+        // Die gelesene Anzeige gleich merken: Scheitert das Schreiben, muss sie nicht noch einmal gelesen werden.
+        if (!it.job) { it.job = await readAd({ link: it.link, signal: one.signal }); saveB(); drawBatch(); }
+        row = reading ? 0 : row; got++; if (reading) continue;
+        const a = await create({ p, profile: pid, link: it.link, job: it.job, design: apps[0]?.design, signal: one.signal }); apps.unshift(a);
+        Object.assign(it, a.job.confidence === 'likely' ? { state: 'pruefen', msg: UNSURE } : { state: 'fertig', msg: '' }, { app: a.id }); delete it.job; row = 0;
         const ok = await store.write(a.id, clone(a)); isDemo() ? show(a) : drawApps();
         if (!ok) { end = 'Angehalten: Die letzte Bewerbung ließ sich nicht speichern. Öffne sie und lade sie herunter.'; break; }
       } catch (e) {
         one.abort(); if (me.signal.aborted || e?.code === 'cancelled') break;
-        if (['limit', 'offline', 'session', 'rate_limited', 'not_granted', 'sampling_disabled', 'session_expired'].includes(e?.code)) { end = 'Angehalten: ' + errText(e); break; }
+        if (['limit', 'offline', 'session', '2fa', 'rate_limited', 'not_granted', 'sampling_disabled', 'session_expired'].includes(e?.code)) { end = 'Angehalten: ' + errText(e); break; }
         Object.assign(it, { state: 'fehler', msg: errText(e) });
         // Dreimal hintereinander ein Fehler, der nicht an der Anzeige liegt: nicht weiter Anfragen verbrauchen.
         if (e?.code === 'no_job') row = 0; else if (++row >= 3) { end = 'Angehalten nach drei Fehlern hintereinander. Zuletzt: ' + errText(e); break; }
       } finally { me.signal.removeEventListener('abort', stop); bNow = null; saveB(); drawBatch(); }
     }
   } catch (e) { end = 'Angehalten: ' + errText(e); }
-  const stopped = me.signal.aborted; bctl = bNow = null; drawBatch(); const t = end || (stopped ? 'Angehalten. Mit „Fortsetzen“ geht es weiter.' : 'Der Stapel ist fertig. Lies jede Bewerbung durch, bevor du sie abschickst.'); bSay(t); if (!bdlg.open) say(t);
+  const stopped = me.signal.aborted; bctl = bNow = null; drawBatch();
+  const t = end || (stopped ? 'Angehalten. Du kannst jederzeit weitermachen.' : reading ? got ? `${num(got, 'Anzeige', 'Anzeigen')} gelesen. Wähle ab, was nicht passt.` : 'Keine Anzeige war lesbar.' : 'Der Stapel ist fertig. Lies jede Bewerbung durch, bevor du sie abschickst.'); bSay(t); if (!bdlg.open) say(t);
 }
 
 /* ---------- Umschreiben ---------- */

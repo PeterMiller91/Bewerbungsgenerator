@@ -72,10 +72,13 @@
 </dialog>
 <dialog id="batch" aria-labelledby="bTitle">
   <div class="dhead"><h2 id="bTitle">Mehrere Stellen auf einmal</h2><button type="button" id="bClose" class="quiet">Schließen</button></div>
-  <p>Eine CSV-Datei mit einem Link je Zeile. Weitere Spalten stören nicht. Die Anzeigen werden nacheinander bearbeitet, das dauert je Stelle ein paar Minuten. Lass diese Seite so lange offen. Schließt du sie, geht es später mit „Fortsetzen“ weiter.</p>
+  <p>Eine CSV-Datei mit einem Link je Zeile. Klick auf eine Kachel zeigt die Vorschau. Die Bewerbungen entstehen nacheinander, je Stelle dauert das ein paar Minuten. Lass die Seite so lange offen. Schließt du sie, machst du später hier weiter.</p>
   <div class="two"><label class="btn file blue" id="bPick">CSV-Datei wählen<input type="file" id="bFile" accept=".csv,.txt,.tsv,text/csv"></label><label for="bProfile" id="bUse">Profil<select id="bProfile"></select></label></div>
-  <p id="bMsg" role="status"></p><p id="bCount"></p><ul id="bList" class="rows"></ul>
-  <div class="dfoot" id="bFoot"><span class="two"><button type="button" id="bGo" class="blue"></button><button type="button" id="bRetry">Fehlgeschlagene noch einmal</button></span><button type="button" id="bClear" class="quiet">Liste leeren</button></div>
+  <p id="bMsg" role="status"></p><p id="bCount"></p>
+  <div class="pickbar" id="bBar"><label><input type="checkbox" id="bAll"><b id="bSum"></b></label><button type="button" id="bRead"></button></div>
+  <div class="tiles" id="bList"></div>
+  <div class="dfoot" id="bFoot"><span class="two"><button type="button" id="bGo" class="blue"></button><button type="button" id="bRetry">Fehlgeschlagene noch einmal</button><span id="bCost"></span></span><button type="button" id="bClear" class="quiet">Liste leeren</button></div>
+  <div id="pv" role="dialog" aria-label="Vorschau der Stelle" hidden></div>
 </dialog>
 <div id="press" aria-hidden="true"></div>
 <div id="toast" role="status" hidden><span></span><button type="button">Rückgängig</button></div>

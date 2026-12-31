@@ -23,9 +23,10 @@ function csvRows(t) {
 const asUrl = v => { v = S(v); if (/^www\./i.test(v)) v = 'https://' + v; try { const u = new URL(v); return /^https?:$/.test(u.protocol) && u.hostname.includes('.') ? u.href : ''; } catch { return ''; } };
 // known: Links, die es schon gibt. Liefert neue Links und wie viele Zeilen wegfallen.
 function readLinks(text, known = []) {
-  const rows = csvRows(text), key = u => { try { return cleanUrl(u); } catch { return ''; } }, seen = new Set(known.map(key)), out = { links: [], double: 0, bad: 0 };
+  const rows = csvRows(text), key = u => { try { return cleanUrl(u); } catch { return ''; } }, seen = new Set(known.map(key)), out = { links: [], names: [], double: 0, bad: 0 };
   const head = rows.length && !rows[0].some(asUrl) ? rows.shift() : [], col = [/^(link|url)s?$/i, /(anzeige|stelle|job).*(link|url)|(link|url).*(anzeige|stelle|job)/i, /link(?!ed)|url/i].map(r => head.findIndex(h => r.test(h))).find(i => i >= 0) ?? -1;
-  for (const r of rows) { const u = col >= 0 ? asUrl(r[col]) : r.map(asUrl).find(Boolean); if (!u) out.bad++; else if (seen.has(key(u))) out.double++; else { seen.add(key(u)); out.links.push(u); } }
+  const at = r => head.findIndex(h => r.test(h)), tc = at(/^(stelle|titel|title|job|jobtitel|beruf|position|stellen(titel|bezeichnung))$/i), cc = at(/^(firma|unternehmen|arbeitgeber|company|organisation)$/i), name = (r, c) => c < 0 || asUrl(r[c]) ? '' : S(r[c]).slice(0, 200);
+  for (const r of rows) { const u = col >= 0 ? asUrl(r[col]) : r.map(asUrl).find(Boolean); if (!u) out.bad++; else if (seen.has(key(u))) out.double++; else { seen.add(key(u)); out.links.push(u); out.names.push({ title: name(r, tc), company: name(r, cc) }); } }
   return out;
 }
 
@@ -91,16 +92,21 @@ function build(p, j, l, c, link, jobText, design, profile) {
 
 /* ---------- Ganzer Ablauf ---------- */
 const noJob = m => Object.assign(Error(m), { code: 'no_job' });
-// p: Profil, profile: seine Kennung. onWrite läuft, sobald die Anzeige gelesen ist.
-async function create({ p, profile = 'profile', link = '', text = '', design, signal, onWrite }) {
+// Liest die Anzeige und bricht ab, wenn darin keine Stelle zu erkennen ist.
+async function read({ link = '', text = '', signal }) {
   const j = normJob(text ? await readJob(text, signal) : await findJob(link, signal));
   if (!['exact', 'likely'].includes(j.confidence) || !j.title || (!text && !j.requirements.length && !j.tasks.length)) throw noJob(text ? 'Darin war keine Stellenanzeige zu erkennen.' : 'Diese Anzeige ist öffentlich nicht auslesbar.');
+  return j;
+}
+// p: Profil, profile: seine Kennung, job: schon gelesene Anzeige. onWrite läuft, sobald die Anzeige gelesen ist.
+async function create({ p, profile = 'profile', link = '', text = '', job, design, signal, onWrite }) {
+  const j = job ?? await read({ link, text, signal });
   onWrite?.();
   const [l, c] = await Promise.all([writeLetter(p, j, signal), writeCV(p, j, signal)]);
   if (!S(l?.body)) throw Object.assign(Error('Die Antwort war unvollständig. Versuch es noch einmal.'), { code: 'invalid_json' });
   return build(p, j, l, c || {}, link, text, design, profile);
 }
-return { create, facts, RULES, langRule };
+return { create, read, facts, RULES, langRule };
 };
 globalThis.Generate = Object.assign(Generate, { S, Arr, lines, KINDS, emptyProfile, fixDesign, cleanUrl, readLinks });
 }

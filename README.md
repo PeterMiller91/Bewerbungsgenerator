@@ -51,6 +51,9 @@ Museum am Hafen;https://example.com/stelle/123
 ```
 
 - Eine Spalte „Link“ oder „URL“ wird bevorzugt, sonst zählt der erste Link der Zeile. Trennzeichen: Semikolon, Komma oder Tabulator.
+- Spalten wie „Stelle“ und „Firma“ erscheinen auf den Kacheln.
+- Jede Stelle lässt sich über eine Checkbox an- und abwählen. Erstellt werden nur die ausgewählten.
+- Vorschau mit Aufgaben und Anforderungen: beim Überfahren, ein Klick hält sie fest. Dafür muss die Anzeige einmal gelesen werden. Das kostet eine Claude-Anfrage, die beim Erstellen angerechnet wird.
 - Doppelte Links und solche, die schon in der Historie stehen, werden übersprungen.
 - Die Seite muss offen bleiben. Der Stand wird gespeichert und lässt sich später fortsetzen, auch wenn das Tageslimit erreicht war.
 - Nicht lesbare Anzeigen werden markiert. Ihr Text lässt sich von Hand einfügen.
